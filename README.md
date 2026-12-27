@@ -1,21 +1,50 @@
 # madoka-forecast
 
-An open-source autonomous probabilistic forecasting agent and epistemic calibration workbench built for **Metaculus MiniBench** and the **Spring 2027 FutureEval Bot Tournament** (`spring-futureeval-2027`).
+An open-source autonomous probabilistic forecasting agent (`madoka`, Metaculus Bot UID `#318509`) and epistemic calibration workbench built for **Metaculus MiniBench** and the **Spring 2027 FutureEval Bot Tournament** (`spring-futureeval-2027`).
 
 ## Philosophy
 
 Empirical post-mortems of top Metaculus bots show that baroque multi-agent debate chains underperform simple, well-grounded pipelines. Accuracy is gated by:
 
-1. **Primary-source quantitative data** (e.g., 80-member physical weather ensembles, live options-implied risk-neutral distributions, live APIs) rather than text-only guessing.
+1. **Primary-source quantitative data** (80-member physical weather ensembles, live options-implied risk-neutral distributions, direct resolution-source scraping, cross-market priors) rather than text-only guessing.
 2. **Strict semantic contract parsing** (locking down units, timezones, open/closed bounds, and exact resolution sources before forecasting).
-3. **Tail-safe mathematical CDF construction** (monotone, strictly stepped, fat-tailed, zero-explosion under proper log scoring).
-4. **Honest pastcasting & calibration audits** on resolved questions before live tournament deployment.
+3. **Tail-safe mathematical CDF construction & ensembling** (monotone, strictly stepped, fat-tailed, log-odds binary pooling, linear CDF pooling, zero-explosion under proper log scoring).
+4. **Honest zero-leakage forward shadow forecasting & post-resolution calibration audits**.
 
-## Architecture (v0.1)
+## Architecture (v0.2)
 
 - `src/madoka_forecast/cdf.py` — Pure-stdlib Metaculus 201-point / discrete CDF builder, strict API validator, and exact Brier / Log / Baseline scoring functions.
-- `src/madoka_forecast/tools/weather.py` — Zero-key Open-Meteo multi-model ensemble fetcher (ECMWF IFS 0.25 + GFS Seamless, covering both surface & 850 hPa pressure-level questions).
-- `src/madoka_forecast/tools/deribit.py` — Zero-key Deribit live options chain extractor using Breeden-Litzenberger finite differences + Pool Adjacent Violators isotonic smoothing to recover market-implied settlement CDFs.
+- `src/madoka_forecast/metaculus.py` — Typed Metaculus API client with exponential backoff retry, `my_forecasts` idempotency tracking, and all 4 question types (`binary`, `multiple_choice`, `numeric`, `discrete`).
+- `src/madoka_forecast/contract.py` — Word-boundary Semantic Contract Extractor & quantitative tool router.
+- `src/madoka_forecast/runner.py` — Autonomous 0%-HITL forecasting pipeline (`contract -> primary-source dossier -> multi-pass frontier reasoning -> calibrated aggregation -> submission & private comment`).
+- `src/madoka_forecast/journal.py` — Tamper-evident forward shadow forecast journal (`data/shadow_forecasts.jsonl`) & automated resolution auditor.
+- `src/madoka_forecast/tools/`:
+  - `weather.py` — Zero-key Open-Meteo multi-model ensemble fetcher (50 ECMWF IFS 0.25 + 30 GFS = 80 members; surface & 850 hPa pressure levels).
+  - `deribit.py` — Zero-key Deribit live options chain extractor (Breeden-Litzenberger finite differences + Pool Adjacent Violators isotonic smoothing).
+  - `polymarket.py` — Zero-key Polymarket Gamma API cross-market prior fetcher.
+  - `web.py` — Safe, bounded primary-source HTML-to-text scraper.
+
+## Quickstart
+
+```bash
+# Check bot identity (reads METACULUS_TOKEN from .env)
+PYTHONPATH=src python3 -m madoka_forecast.cli me
+
+# Inspect any Metaculus post's semantic contract
+PYTHONPATH=src python3 -m madoka_forecast.cli inspect 47325
+
+# Query 80-member ECMWF+GFS ensemble weather
+PYTHONPATH=src python3 -m madoka_forecast.cli weather --lat 41.65 --lon 12.45 --var temperature_850hPa --time 2026-12-28T12:00 --lt 0
+
+# Extract live Deribit BTC options-implied distribution
+PYTHONPATH=src python3 -m madoka_forecast.cli deribit --currency BTC --expiry 1JAN27
+
+# Dry-run poll of active bot tournaments (pass --live to submit)
+PYTHONPATH=src python3 -m madoka_forecast.cli poll --tournaments minibench,spring-futureeval-2027
+
+# Audit forward shadow forecasts against Metaculus resolutions
+PYTHONPATH=src python3 -m madoka_forecast.cli audit
+```
 
 ## License
 

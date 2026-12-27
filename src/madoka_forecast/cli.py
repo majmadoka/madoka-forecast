@@ -10,7 +10,9 @@ from pathlib import Path
 from madoka_forecast.contract import build_contract
 from madoka_forecast.journal import audit_journal
 from madoka_forecast.metaculus import MetaculusClient
+from madoka_forecast.runner import forecast_question, poll_tournaments, submit_result
 from madoka_forecast.tools.deribit import fetch_implied_distribution
+from madoka_forecast.tools.polymarket import search_polymarket_priors
 from madoka_forecast.tools.weather import fetch_daily_ensemble, fetch_hourly_ensemble
 
 DEFAULT_JOURNAL = Path(__file__).resolve().parents[2] / "data" / "shadow_forecasts.jsonl"
@@ -19,6 +21,8 @@ DEFAULT_JOURNAL = Path(__file__).resolve().parents[2] / "data" / "shadow_forecas
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="madoka-forecast")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("me", help="Check authenticated Metaculus bot identity")
 
     p_insp = sub.add_parser("inspect", help="Fetch a Metaculus post and print its Semantic Forecast Contract")
     p_insp.add_argument("post_id", type=int)
@@ -35,19 +39,40 @@ def main(argv: list[str] | None = None) -> int:
     p_d.add_argument("--currency", default="BTC")
     p_d.add_argument("--expiry", required=True, help="e.g. 1JAN27 or 15JAN27")
 
+    p_pm = sub.add_parser("polymarket", help="Search active Polymarket cross-market priors")
+    p_pm.add_argument("query")
+    p_pm.add_argument("--limit", type=int, default=5)
+
+    p_fc = sub.add_parser("forecast", help="Run autonomous forecast pipeline on a single post")
+    p_fc.add_argument("post_id", type=int)
+    p_fc.add_argument("--passes", type=int, default=1)
+    p_fc.add_argument("--model", default=None)
+    p_fc.add_argument("--live", action="store_true", help="Actually submit to Metaculus (default: dry-run)")
+
+    p_poll = sub.add_parser("poll", help="Poll open tournament questions and forecast unsubmitted ones")
+    p_poll.add_argument("--tournaments", default="minibench,spring-futureeval-2027")
+    p_poll.add_argument("--passes", type=int, default=2)
+    p_poll.add_argument("--model", default=None)
+    p_poll.add_argument("--max", type=int, default=10)
+    p_poll.add_argument("--live", action="store_true", help="Actually submit to Metaculus (default: dry-run)")
+
     p_a = sub.add_parser("audit", help="Audit shadow forecast journal against live Metaculus resolutions")
     p_a.add_argument("--journal", type=Path, default=DEFAULT_JOURNAL)
 
     args = parser.parse_args(argv)
+
+    if args.cmd == "me":
+        cli = MetaculusClient()
+        me = cli.me()
+        print(json.dumps({k: me.get(k) for k in ("id", "username", "is_bot", "is_active")}, indent=2))
+        return 0
 
     if args.cmd == "inspect":
         cli = MetaculusClient()
         q = cli.get_post(args.post_id)
         contract = build_contract(q)
         print(contract.to_prompt_block())
-        if q.community_prediction:
-            centers = q.community_prediction.get("centers")
-            print("Community centers:", centers)
+        print(f"Status: {q.status} | Already forecasted: {q.has_my_forecast} | Forecasters: {q.nr_forecasters}")
         return 0
 
     if args.cmd == "weather":
@@ -84,6 +109,61 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.cmd == "polymarket":
+        priors = search_polymarket_priors(args.query, limit=args.limit)
+        print(
+            json.dumps(
+                [
+                    {
+                        "question": p.question,
+                        "outcomes": dict(zip(p.outcomes, p.prices)),
+                        "volume_usd": p.volume_usd,
+                        "end_date": p.end_date,
+                    }
+                    for p in priors
+                ],
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "forecast":
+        cli = MetaculusClient()
+        q = cli.get_post(args.post_id)
+        res = forecast_question(q, passes=args.passes, model=args.model)
+        sub_out = submit_result(cli, q, res, dry_run=not args.live)
+        print(
+            json.dumps(
+                {
+                    "post_id": q.post_id,
+                    "type": res.question_type,
+                    "prob_yes": res.prob_yes,
+                    "option_probs": res.option_probs,
+                    "quantiles": res.quantiles,
+                    "cdf_len": len(res.cdf) if res.cdf else None,
+                    "submission": sub_out,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "poll":
+        cli = MetaculusClient()
+        slugs = [s.strip() for s in args.tournaments.split(",") if s.strip()]
+        out = poll_tournaments(
+            cli,
+            slugs,
+            dry_run=not args.live,
+            passes=args.passes,
+            model=args.model,
+            max_questions=args.max,
+        )
+        print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
     if args.cmd == "audit":

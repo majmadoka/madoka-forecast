@@ -41,6 +41,32 @@ def test_word_boundary_prevents_false_crypto_match():
     assert "https://arcprize.org/leaderboard" in c.resolution_urls
 
 
+def test_case_sensitive_who_prevents_false_health_match():
+    q = MetaculusQuestion(
+        post_id=47236,
+        question_id=47482,
+        title="Who will win the 2028 US presidential election?",
+        question_type="binary",
+        status="open",
+        open_time=None,
+        scheduled_close_time=None,
+        scheduled_resolve_time=None,
+        resolution=None,
+        description="A candidate who wins at least one state outside the two major parties.",
+        resolution_criteria="Official certification.",
+        fine_print="",
+        unit="",
+        options=(),
+        scaling=None,
+        project_slug="bot-testing-area",
+        nr_forecasters=10,
+        community_prediction=None,
+    )
+    c = build_contract(q)
+    assert "science_health" not in c.domains
+    assert c.domains == ("general",)
+
+
 def test_shadow_journal_roundtrip_and_scoring():
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "journal.jsonl"

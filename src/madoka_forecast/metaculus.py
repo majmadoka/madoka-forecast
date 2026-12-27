@@ -9,11 +9,26 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Sequence
+from pathlib import Path
+from typing import Any, Mapping, Sequence
 
 from madoka_forecast.cdf import QuestionScaling, validate_cdf
 
 API_BASE = "https://www.metaculus.com/api"
+
+
+def load_dotenv_if_present(env_path: Path | None = None) -> None:
+    """Load KEY=VALUE pairs from `.env` into os.environ without overwriting existing vars."""
+    candidates = [env_path] if env_path else [Path.cwd() / ".env", Path(__file__).resolve().parents[2] / ".env"]
+    for p in candidates:
+        if p and p.exists():
+            for line in p.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+            return
 
 
 @dataclass(frozen=True)
@@ -36,6 +51,7 @@ class MetaculusQuestion:
     project_slug: str | None
     nr_forecasters: int
     community_prediction: dict[str, Any] | None
+    has_my_forecast: bool = False
 
     @classmethod
     def from_post(cls, post: dict[str, Any]) -> "MetaculusQuestion":
@@ -48,6 +64,7 @@ class MetaculusQuestion:
 
         proj = ((post.get("projects") or {}).get("default_project") or {})
         agg = ((q.get("aggregations") or {}).get("recency_weighted") or {}).get("latest")
+        my_fc = (q.get("my_forecasts") or {}).get("latest")
 
         return cls(
             post_id=int(post["id"]),
@@ -68,16 +85,46 @@ class MetaculusQuestion:
             project_slug=proj.get("slug"),
             nr_forecasters=int(post.get("nr_forecasters") or 0),
             community_prediction=agg if isinstance(agg, dict) else None,
+            has_my_forecast=bool(my_fc),
         )
+
+
+def normalize_mc_probs(
+    probs: Mapping[str, float],
+    options: Sequence[str],
+    *,
+    floor: float = 0.002,
+) -> dict[str, float]:
+    """Validate & normalize multiple-choice probabilities to sum to 1.0 with tail floor."""
+    if not options:
+        raise ValueError("Empty options list")
+    raw: dict[str, float] = {}
+    for opt in options:
+        v = float(probs.get(opt, 0.0))
+        raw[opt] = max(v, 0.0)
+    total = sum(raw.values())
+    if total <= 0.0:
+        raise ValueError("Multiple-choice probabilities sum to 0")
+    # Apply floor and renormalize
+    n = len(options)
+    eff_floor = min(floor, 0.5 / n)
+    rem = 1.0 - eff_floor * n
+    norm = {opt: round(eff_floor + rem * (raw[opt] / total), 6) for opt in options}
+    # Fix rounding drift on largest option so sum is exact 1.0
+    drift = round(1.0 - sum(norm.values()), 6)
+    top_opt = max(options, key=lambda o: norm[o])
+    norm[top_opt] = round(norm[top_opt] + drift, 6)
+    return norm
 
 
 class MetaculusClient:
     def __init__(self, token: str | None = None, *, timeout: int = 25) -> None:
+        load_dotenv_if_present()
         self.token = token or os.environ.get("METACULUS_TOKEN")
         self.timeout = timeout
 
     def _headers(self, *, json_body: bool = False) -> dict[str, str]:
-        h = {"User-Agent": "madoka-forecast/0.1 (+https://github.com/majmadoka)"}
+        h = {"User-Agent": "madoka-forecast/0.2 (+https://github.com/majmadoka)"}
         if self.token:
             h["Authorization"] = f"Token {self.token}"
         if json_body:
@@ -88,7 +135,7 @@ class MetaculusClient:
         self,
         method: str,
         path: str,
-        payload: dict[str, Any] | None = None,
+        payload: Any = None,
         *,
         retries: int = 3,
     ) -> dict[str, Any]:
@@ -115,6 +162,9 @@ class MetaculusClient:
         assert last_err is not None
         raise last_err
 
+    def me(self) -> dict[str, Any]:
+        return self._request("GET", "/users/me/")
+
     def get_post(self, post_id: int) -> MetaculusQuestion:
         raw = self._request("GET", f"/posts/{post_id}/")
         return MetaculusQuestion.from_post(raw)
@@ -124,7 +174,7 @@ class MetaculusClient:
         *,
         tournament: str | int | None = None,
         statuses: str = "open",
-        limit: int = 20,
+        limit: int = 50,
         order_by: str = "-published_at",
         search: str | None = None,
     ) -> list[MetaculusQuestion]:
@@ -146,11 +196,10 @@ class MetaculusClient:
         return out
 
     def submit_binary(self, question_id: int, prob_yes: float, *, dry_run: bool = True) -> dict[str, Any]:
-        if not (0.001 <= prob_yes <= 0.999):
-            raise ValueError(f"Binary probability {prob_yes} outside safe [0.001, 0.999] bounds")
+        p = min(0.995, max(0.005, float(prob_yes)))
         body = {
             "question": question_id,
-            "probability_yes": round(prob_yes, 4),
+            "probability_yes": round(p, 4),
             "probability_yes_per_category": None,
             "continuous_cdf": None,
         }
@@ -158,7 +207,27 @@ class MetaculusClient:
             return {"dry_run": True, "payload": [body]}
         if not self.token:
             raise RuntimeError("METACULUS_TOKEN required for live submission")
-        return self._request("POST", "/questions/forecast/", [body])  # type: ignore[arg-type]
+        return self._request("POST", "/questions/forecast/", [body])
+
+    def submit_multiple_choice(
+        self,
+        question: MetaculusQuestion,
+        probs: Mapping[str, float],
+        *,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        norm = normalize_mc_probs(probs, question.options)
+        body = {
+            "question": question.question_id,
+            "probability_yes": None,
+            "probability_yes_per_category": norm,
+            "continuous_cdf": None,
+        }
+        if dry_run:
+            return {"dry_run": True, "payload": [body]}
+        if not self.token:
+            raise RuntimeError("METACULUS_TOKEN required for live submission")
+        return self._request("POST", "/questions/forecast/", [body])
 
     def submit_cdf(
         self,
@@ -182,7 +251,7 @@ class MetaculusClient:
             return {"dry_run": True, "cdf_len": len(cdf), "endpoints": (cdf[0], cdf[-1])}
         if not self.token:
             raise RuntimeError("METACULUS_TOKEN required for live submission")
-        return self._request("POST", "/questions/forecast/", [body])  # type: ignore[arg-type]
+        return self._request("POST", "/questions/forecast/", [body])
 
     def post_private_comment(
         self, post_id: int, markdown_text: str, *, dry_run: bool = True

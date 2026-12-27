@@ -58,7 +58,8 @@ def _has_any(blob: str, patterns: tuple[str, ...]) -> bool:
 
 def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> ForecastContract:
     now_dt = now or datetime.now(timezone.utc)
-    blob = " ".join([q.title, q.description, q.resolution_criteria, q.fine_print]).lower()
+    raw_blob = " ".join([q.title, q.description, q.resolution_criteria, q.fine_print])
+    blob = raw_blob.lower()
 
     domains: list[str] = []
     tools: list[str] = []
@@ -165,7 +166,6 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
     if _has_any(
         blob,
         (
-            r"\bwho\b",
             r"\bworld health organization\b",
             r"\bcdc\b",
             r"\bnipah\b",
@@ -175,7 +175,7 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\bearthquake\b",
             r"\bnasa\b",
         ),
-    ):
+    ) or re.search(r"\bWHO\b", raw_blob) is not None:
         domains.append("science_health")
         tools.append("primary_source_scrape")
 
