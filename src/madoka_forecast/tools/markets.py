@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import re
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,6 +22,57 @@ from madoka_forecast.tools._http import fetch_json, fetch_text
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range={range_}&interval={interval}"
 FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+
+_YAHOO_QUOTE_URL_RE = re.compile(r"finance\.yahoo\.com/quote/([A-Za-z0-9%^.=_-]+)", re.I)
+
+_MARKET_ALIAS_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\bs&p\s*500\b|\bsp500\b|\b\^gspc\b", "^GSPC"),
+    (r"\bnasdaq[\s-]*100\b|\b\^ndx\b", "^NDX"),
+    (r"\bnasdaq\b|\b\^ixic\b", "^IXIC"),
+    (r"\bdow\s+jones\b|\bdjia\b|\b\^dji\b", "^DJI"),
+    (r"\b10[\s-]*year\s+(?:u\.?s\.?\s+)?treasury\b|\b\^tnx\b", "^TNX"),
+    (r"\bvix\b|\b\^vix\b", "^VIX"),
+    (r"\bbrent\b", "BZ=F"),
+    (r"\bwti\b|\bcrude\s+oil\b", "CL=F"),
+    (r"\bgold\b|\bxau\b", "GC=F"),
+    (r"\bsilver\b|\bxag\b", "SI=F"),
+    (r"\beur/?usd\b", "EURUSD=X"),
+    (r"\busd/?jpy\b", "JPY=X"),
+    (r"\bnvidia\b|\bnvda\b", "NVDA"),
+    (r"\btesla\b|\btsla\b", "TSLA"),
+    (r"\bapple\b|\baapl\b", "AAPL"),
+    (r"\bmicrosoft\b|\bmsft\b", "MSFT"),
+    (r"\bamazon\b|\bamzn\b", "AMZN"),
+    (r"\balphabet\b|\bgoogl?\b", "GOOGL"),
+    (r"\bmeta\s+platforms\b|\bmeta\s+stock\b", "META"),
+    (r"\btsmc\b|\btaiwan\s+semiconductor\b", "TSM"),
+)
+
+
+def extract_market_tickers(text: str, *, max_tickers: int = 2) -> list[str]:
+    """Deterministically extract Yahoo Finance tickers from question text/URLs."""
+    found: list[str] = []
+
+    def _add(sym: str) -> None:
+        clean = urllib.parse.unquote(sym).strip().rstrip("/.,;:").upper()
+        if clean and clean not in found:
+            found.append(clean)
+
+    for m in _YAHOO_QUOTE_URL_RE.finditer(text):
+        _add(m.group(1))
+        if len(found) >= max_tickers:
+            return found
+
+    lowered = text.lower()
+    for pat, ticker in _MARKET_ALIAS_PATTERNS:
+        if re.search(pat, lowered):
+            # Avoid adding ^IXIC if ^NDX already matched from "Nasdaq-100"
+            if ticker == "^IXIC" and "^NDX" in found:
+                continue
+            _add(ticker)
+            if len(found) >= max_tickers:
+                break
+    return found
 
 # Standard normal z-scores for key quantiles
 _Z_SCORES = {

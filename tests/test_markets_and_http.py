@@ -8,10 +8,16 @@ import threading
 import urllib.request
 from unittest.mock import MagicMock, patch
 
+from madoka_forecast.contract import build_contract
 from madoka_forecast.metaculus import MetaculusQuestion
-from madoka_forecast.runner import forecast_question
+from madoka_forecast.runner import build_research_dossier, forecast_question
 from madoka_forecast.tools._http import fetch_json
-from madoka_forecast.tools.markets import parse_fred_csv, parse_yahoo_chart_payload
+from madoka_forecast.tools.markets import (
+    MarketSummary,
+    extract_market_tickers,
+    parse_fred_csv,
+    parse_yahoo_chart_payload,
+)
 
 
 def test_parse_yahoo_chart_and_horizon_model():
@@ -127,3 +133,60 @@ def test_concurrent_passes_preserve_order_and_speedup():
     assert math.isclose(res.prob_yes or 0.0, 0.5, abs_tol=1e-4)
     assert "#### Pass 1\noutside" in res.reasoning_markdown
     assert "#### Pass 2\ninside" in res.reasoning_markdown
+
+
+def test_extract_market_tickers_urls_and_aliases():
+    assert extract_market_tickers(
+        "Resolves via https://finance.yahoo.com/quote/%5EGSPC/history for S&P 500"
+    ) == ["^GSPC"]
+    assert extract_market_tickers("Will Nasdaq-100 outperform NVIDIA by March?") == ["^NDX", "NVDA"]
+    assert extract_market_tickers("WTI crude oil and Gold spot prices") == ["CL=F", "GC=F"]
+
+
+def test_dossier_auto_injects_yahoo_market_priors():
+    q_mkt = MetaculusQuestion(
+        post_id=777,
+        question_id=7770,
+        title="Will NVDA closing price exceed $200 on Jan 15, 2027?",
+        question_type="binary",
+        status="open",
+        open_time=None,
+        scheduled_close_time=None,
+        scheduled_resolve_time="2027-01-15T21:00:00Z",
+        resolution=None,
+        description="Checks NVIDIA closing price on Yahoo Finance.",
+        resolution_criteria="Resolves YES if NVDA closes above $200.",
+        fine_print="",
+        unit="USD",
+        options=(),
+        scaling=None,
+        project_slug="minibench",
+        nr_forecasters=10,
+        community_prediction=None,
+    )
+    fake_ms = MarketSummary(
+        symbol="NVDA",
+        name="NVIDIA Corporation",
+        currency="USD",
+        latest_date="2026-12-24",
+        latest_price=190.5,
+        high_52w=212.0,
+        low_52w=95.0,
+        ret_5d=0.03,
+        ret_20d=0.06,
+        ret_60d=0.14,
+        vol_20d_ann=0.38,
+        vol_60d_ann=0.41,
+        observations=125,
+    )
+    contract = build_contract(q_mkt)
+    assert "markets_macro" in contract.domains
+    assert "market_data_prior" in contract.suggested_tools
+
+    with patch("madoka_forecast.runner.fetch_market_summary", return_value=fake_ms) as mock_fetch:
+        with patch("madoka_forecast.runner.search_polymarket_priors", return_value=[]):
+            dossier = build_research_dossier(q_mkt, contract)
+    mock_fetch.assert_called_once_with("NVDA", timeout=12)
+    assert "LIVE MARKET QUANTITATIVE PRIORS (Yahoo Finance v8)" in dossier
+    assert "NVDA (NVIDIA Corporation): spot=190.5 USD" in dossier
+    assert "q0.50=" in dossier

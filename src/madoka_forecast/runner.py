@@ -27,6 +27,7 @@ from typing import Any
 from madoka_forecast.cdf import cdf_from_quantiles, sanitize_cdf, validate_cdf
 from madoka_forecast.contract import ForecastContract, build_contract
 from madoka_forecast.metaculus import MetaculusClient, MetaculusQuestion, normalize_mc_probs
+from madoka_forecast.tools.markets import extract_market_tickers, fetch_market_summary
 from madoka_forecast.tools.polymarket import search_polymarket_priors
 from madoka_forecast.tools.web import fetch_page_text
 
@@ -92,6 +93,35 @@ def build_research_dossier(q: MetaculusQuestion, contract: ForecastContract) -> 
                 for p in priors:
                     pairs = ", ".join(f"{o}={v:.3f}" for o, v in zip(p.outcomes, p.prices))
                     parts.append(f"- [{p.volume_usd:,.0f} USD vol] {p.question} -> {pairs}")
+
+    # Live Yahoo Finance quantitative priors for equities / indices / commodities / FX
+    if "market_data_prior" in contract.suggested_tools:
+        tickers = extract_market_tickers(
+            " ".join([q.title, q.resolution_criteria, q.description]),
+            max_tickers=2,
+        )
+        horizon_d = (
+            max(1.0, contract.horizon_days)
+            if (contract.horizon_days is not None and contract.horizon_days > 0)
+            else 14.0
+        )
+        market_lines: list[str] = []
+        for sym in tickers:
+            try:
+                ms = fetch_market_summary(sym, timeout=12)
+                qs = ms.horizon_quantiles(horizon_d)
+                q_str = ", ".join(f"q{k}={v}" for k, v in qs.items())
+                v20 = f"{ms.vol_20d_ann:.1%}" if ms.vol_20d_ann is not None else "n/a"
+                v60 = f"{ms.vol_60d_ann:.1%}" if ms.vol_60d_ann is not None else "n/a"
+                market_lines.append(
+                    f"- {ms.symbol} ({ms.name}): spot={ms.latest_price} {ms.currency} "
+                    f"(as of {ms.latest_date}), vol20d={v20}, vol60d={v60}; "
+                    f"{horizon_d:.1f}d fat-tail log-normal prior: {q_str}"
+                )
+            except Exception:
+                continue
+        if market_lines:
+            parts.extend(["", "=== LIVE MARKET QUANTITATIVE PRIORS (Yahoo Finance v8) ===", *market_lines])
 
     return "\n".join(parts)
 
