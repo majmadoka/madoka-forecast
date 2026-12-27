@@ -7,11 +7,10 @@ finite differences on call spreads: P(S_T <= K) ≈ 1 + dC(K)/dK.
 
 from __future__ import annotations
 
-import json
-import urllib.request
 from dataclasses import dataclass
 
 from madoka_forecast.cdf import QuestionScaling, cdf_from_quantiles
+from madoka_forecast.tools._http import fetch_json
 
 DERIBIT_BOOK_URL = (
     "https://www.deribit.com/api/v2/public/get_book_summary_by_currency"
@@ -79,9 +78,7 @@ def fetch_implied_distribution(
 ) -> ImpliedDistribution:
     """Fetch live Deribit option chain for `currency` (BTC/ETH) and `expiry` (e.g. `15JAN27`)."""
     url = DERIBIT_BOOK_URL.format(currency=currency.upper())
-    req = urllib.request.Request(url, headers={"User-Agent": "madoka-forecast/0.1"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode())
+    payload = fetch_json(url, timeout=timeout)
 
     rows = payload.get("result") or []
     calls: dict[float, float] = {}

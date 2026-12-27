@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -131,6 +132,8 @@ def build_agent_prompt(q: MetaculusQuestion, dossier: str, pass_idx: int) -> str
         "Available local quantitative CLI tools you may run via shell if relevant:\n"
         "- Weather ensemble (80 ECMWF+GFS members): `PYTHONPATH=src python3 -m madoka_forecast.cli weather --lat <LAT> --lon <LON> --var <VAR> --time <YYYY-MM-DD or YYYY-MM-DDTHH:00> [--ge X | --lt X]`\n"
         "- Deribit crypto options-implied CDF: `PYTHONPATH=src python3 -m madoka_forecast.cli deribit --currency BTC --expiry <e.g. 15JAN27>`\n"
+        "- Equities / Indices / Yields / FX / Commodities (Yahoo Finance v8 spot, realized vol & horizon quantiles): `PYTHONPATH=src python3 -m madoka_forecast.cli market --ticker <e.g. NVDA, ^GSPC, ^TNX, GC=F, CL=F, EURUSD=X> [--days 30] [--above X | --below X]`\n"
+        "- FRED macro series CSV: `PYTHONPATH=src python3 -m madoka_forecast.cli fred --series <e.g. DFF, CPIAUCSL, UNRATE, DGS10>`\n"
         "- You also have live web search for fresh facts.\n\n"
         "Calibration discipline:\n"
         "- NEVER output 0% or 100%; guard tails carefully under proper log scoring.\n"
@@ -217,16 +220,21 @@ def forecast_question(
     *,
     passes: int = 1,
     model: str | None = None,
+    concurrency: int = 2,
     reasoner_fn=invoke_agy_reasoner,
 ) -> ForecastResult:
     """Run full contract -> dossier -> N-pass reasoning -> calibrated aggregation."""
     contract = build_contract(q)
     dossier = build_research_dossier(q, contract)
 
-    raw_outputs: list[dict[str, Any]] = []
-    for i in range(passes):
-        prompt = build_agent_prompt(q, dossier, pass_idx=i)
-        raw_outputs.append(reasoner_fn(prompt, model=model))
+    prompts = [build_agent_prompt(q, dossier, pass_idx=i) for i in range(passes)]
+    workers = max(1, min(passes, concurrency))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(reasoner_fn, p, model=model) for p in prompts]
+            raw_outputs = [f.result() for f in futures]
+    else:
+        raw_outputs = [reasoner_fn(p, model=model) for p in prompts]
 
     notes = []
     for i, out in enumerate(raw_outputs, 1):
@@ -234,7 +242,7 @@ def forecast_question(
         if md:
             notes.append(f"#### Pass {i}\n{md}" if passes > 1 else md)
     combined_md = (
-        f"### madoka-forecast v0.2 ({passes}-pass ensemble)\n"
+        f"### madoka-forecast v0.3 ({passes}-pass ensemble)\n"
         f"- Domains: `{', '.join(contract.domains)}` | Tools: `{', '.join(contract.suggested_tools)}`\n\n"
         + "\n\n".join(notes)
     )

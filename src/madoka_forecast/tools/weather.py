@@ -8,11 +8,11 @@ Jeffreys prior smoothing to prevent suicidal 0%/100% log-score blowups.
 
 from __future__ import annotations
 
-import json
 import math
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
+
+from madoka_forecast.tools._http import fetch_json
 
 ENSEMBLE_ENDPOINT = "https://ensemble-api.open-meteo.com/v1/ensemble"
 DEFAULT_MODELS = ("ecmwf_ifs025", "gfs_seamless")
@@ -74,12 +74,7 @@ def fetch_daily_ensemble(
             "timezone": timezone,
         }
     )
-    req = urllib.request.Request(
-        f"{ENSEMBLE_ENDPOINT}?{params}",
-        headers={"User-Agent": "madoka-forecast/0.1"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode())
+    payload = fetch_json(f"{ENSEMBLE_ENDPOINT}?{params}", timeout=timeout)
 
     daily = payload.get("daily") or {}
     times = daily.get("time") or []
@@ -128,12 +123,7 @@ def fetch_hourly_ensemble(
             "timezone": timezone,
         }
     )
-    req = urllib.request.Request(
-        f"{ENSEMBLE_ENDPOINT}?{params}",
-        headers={"User-Agent": "madoka-forecast/0.1"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode())
+    payload = fetch_json(f"{ENSEMBLE_ENDPOINT}?{params}", timeout=timeout)
 
     hourly = payload.get("hourly") or {}
     times = hourly.get("time") or []

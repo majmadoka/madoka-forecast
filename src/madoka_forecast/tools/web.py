@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import html
 import re
-import urllib.request
 from dataclasses import dataclass
+
+from madoka_forecast.tools._http import fetch_bytes
 
 MAX_BYTES = 180_000
 MAX_CHARS = 5000
@@ -39,22 +40,20 @@ def _html_to_text(raw_html: str) -> tuple[str, str]:
 def fetch_page_text(url: str, *, timeout: int = 12, max_chars: int = MAX_CHARS) -> ScrapedPage:
     """Safely fetch and extract readable text from a public resolution-source URL."""
     try:
-        req = urllib.request.Request(
+        raw, resp_headers = fetch_bytes(
             url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (compatible; madoka-forecast/0.2)",
-                "Accept": "text/html,application/json,text/plain;q=0.9,*/*;q=0.1",
-            },
+            headers={"Accept": "text/html,application/json,text/plain;q=0.9,*/*;q=0.1"},
+            timeout=timeout,
+            retries=3,
+            max_bytes=MAX_BYTES,
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if not any(t in ctype for t in ("text/", "json", "xml", "xhtml")):
-                return ScrapedPage(url=url, title="", text="", ok=False, error=f"non-text content-type: {ctype}")
-            raw = resp.read(MAX_BYTES)
-            decoded = raw.decode("utf-8", errors="replace")
-            if "json" in ctype:
-                return ScrapedPage(url=url, title="JSON", text=decoded[:max_chars], ok=True)
-            title, text = _html_to_text(decoded)
-            return ScrapedPage(url=url, title=title, text=text[:max_chars], ok=True)
+        ctype = (resp_headers.get("content-type") or "").lower()
+        if not any(t in ctype for t in ("text/", "json", "xml", "xhtml")):
+            return ScrapedPage(url=url, title="", text="", ok=False, error=f"non-text content-type: {ctype}")
+        decoded = raw.decode("utf-8", errors="replace")
+        if "json" in ctype:
+            return ScrapedPage(url=url, title="JSON", text=decoded[:max_chars], ok=True)
+        title, text = _html_to_text(decoded)
+        return ScrapedPage(url=url, title=title, text=text[:max_chars], ok=True)
     except Exception as exc:
         return ScrapedPage(url=url, title="", text="", ok=False, error=str(exc))

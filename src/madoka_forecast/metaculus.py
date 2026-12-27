@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import os
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from madoka_forecast.cdf import QuestionScaling, validate_cdf
+from madoka_forecast.tools._http import fetch_json
 
 API_BASE = "https://www.metaculus.com/api"
 
@@ -137,30 +134,17 @@ class MetaculusClient:
         path: str,
         payload: Any = None,
         *,
-        retries: int = 3,
+        retries: int = 4,
     ) -> dict[str, Any]:
         url = path if path.startswith("http") else f"{API_BASE}{path}"
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        last_err: Exception | None = None
-        for attempt in range(retries):
-            req = urllib.request.Request(
-                url,
-                data=data,
-                headers=self._headers(json_body=data is not None),
-                method=method,
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    raw = resp.read().decode("utf-8")
-                    return json.loads(raw) if raw.strip() else {}
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                last_err = exc
-                if attempt + 1 < retries:
-                    time.sleep(0.8 * (attempt + 1))
-                    continue
-                raise
-        assert last_err is not None
-        raise last_err
+        return fetch_json(
+            url,
+            method=method,
+            payload=payload,
+            headers=self._headers(json_body=payload is not None),
+            timeout=self.timeout,
+            retries=retries,
+        )
 
     def me(self) -> dict[str, Any]:
         return self._request("GET", "/users/me/")

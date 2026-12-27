@@ -12,6 +12,7 @@ from madoka_forecast.journal import audit_journal
 from madoka_forecast.metaculus import MetaculusClient
 from madoka_forecast.runner import forecast_question, poll_tournaments, submit_result
 from madoka_forecast.tools.deribit import fetch_implied_distribution
+from madoka_forecast.tools.markets import fetch_fred_series, fetch_market_summary
 from madoka_forecast.tools.polymarket import search_polymarket_priors
 from madoka_forecast.tools.weather import fetch_daily_ensemble, fetch_hourly_ensemble
 
@@ -42,6 +43,16 @@ def main(argv: list[str] | None = None) -> int:
     p_pm = sub.add_parser("polymarket", help="Search active Polymarket cross-market priors")
     p_pm.add_argument("query")
     p_pm.add_argument("--limit", type=int, default=5)
+
+    p_mkt = sub.add_parser("market", help="Fetch Yahoo Finance spot, realized vol, and horizon quantiles")
+    p_mkt.add_argument("--ticker", required=True, help="e.g. NVDA, SPY, ^GSPC, ^TNX, GC=F, EURUSD=X")
+    p_mkt.add_argument("--range", dest="range_", default="6mo", help="Yahoo chart range (default: 6mo)")
+    p_mkt.add_argument("--days", type=float, default=30.0, help="Forecast horizon in calendar days")
+    p_mkt.add_argument("--above", type=float, default=None, help="Target level for P(S_T >= target)")
+    p_mkt.add_argument("--below", type=float, default=None, help="Target level for P(S_T < target)")
+
+    p_fred = sub.add_parser("fred", help="Fetch official FRED macro series via zero-key CSV")
+    p_fred.add_argument("--series", required=True, help="e.g. DFF, CPIAUCSL, UNRATE, DGS10")
 
     p_fc = sub.add_parser("forecast", help="Run autonomous forecast pipeline on a single post")
     p_fc.add_argument("post_id", type=int)
@@ -124,6 +135,53 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     for p in priors
                 ],
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "market":
+        m = fetch_market_summary(args.ticker, range_=args.range_)
+        out: dict[str, object] = {
+            "symbol": m.symbol,
+            "name": m.name,
+            "currency": m.currency,
+            "latest_date": m.latest_date,
+            "latest_price": m.latest_price,
+            "high_52w": m.high_52w,
+            "low_52w": m.low_52w,
+            "ret_5d": m.ret_5d,
+            "ret_20d": m.ret_20d,
+            "ret_60d": m.ret_60d,
+            "vol_20d_ann": m.vol_20d_ann,
+            "vol_60d_ann": m.vol_60d_ann,
+            "blended_vol_ann": round(m.blended_vol_ann, 4),
+            "horizon_days": args.days,
+            "horizon_quantiles": m.horizon_quantiles(args.days),
+        }
+        if args.above is not None:
+            out[f"P(>={args.above})"] = m.prob_above(args.above, args.days)
+        if args.below is not None:
+            out[f"P(<{args.below})"] = m.prob_below(args.below, args.days)
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "fred":
+        f = fetch_fred_series(args.series)
+        print(
+            json.dumps(
+                {
+                    "series_id": f.series_id,
+                    "latest_date": f.latest_date,
+                    "latest_value": f.latest_value,
+                    "prev_date": f.prev_date,
+                    "prev_value": f.prev_value,
+                    "delta": f.delta,
+                    "pct_change": f.pct_change,
+                    "recent": list(f.recent),
+                    "observations": f.observations,
+                },
                 indent=2,
                 ensure_ascii=False,
             )

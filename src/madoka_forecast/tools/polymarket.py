@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
+
+from madoka_forecast.tools._http import fetch_json
 
 GAMMA_EVENTS_URL = "https://gamma-api.polymarket.com/public-search"
 
@@ -23,13 +24,8 @@ class MarketPrior:
 def search_polymarket_priors(query: str, *, limit: int = 5, timeout: int = 12) -> list[MarketPrior]:
     """Search active Polymarket markets for cross-market probability priors."""
     qs = urllib.parse.urlencode({"q": query, "limit_per_type": limit})
-    req = urllib.request.Request(
-        f"{GAMMA_EVENTS_URL}?{qs}",
-        headers={"User-Agent": "Mozilla/5.0 (compatible; madoka-forecast/0.2)"},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = fetch_json(f"{GAMMA_EVENTS_URL}?{qs}", timeout=timeout, retries=3)
     except Exception:
         return []
 

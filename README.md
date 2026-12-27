@@ -11,16 +11,18 @@ Empirical post-mortems of top Metaculus bots show that baroque multi-agent debat
 3. **Tail-safe mathematical CDF construction & ensembling** (monotone, strictly stepped, fat-tailed, log-odds binary pooling, linear CDF pooling, zero-explosion under proper log scoring).
 4. **Honest zero-leakage forward shadow forecasting & post-resolution calibration audits**.
 
-## Architecture (v0.2)
+## Architecture (v0.3)
 
 - `src/madoka_forecast/cdf.py` — Pure-stdlib Metaculus 201-point / discrete CDF builder, strict API validator, and exact Brier / Log / Baseline scoring functions.
-- `src/madoka_forecast/metaculus.py` — Typed Metaculus API client with exponential backoff retry, `my_forecasts` idempotency tracking, and all 4 question types (`binary`, `multiple_choice`, `numeric`, `discrete`).
+- `src/madoka_forecast/metaculus.py` — Typed Metaculus API client with shared jittered TLS/HTTP retry, `my_forecasts` idempotency tracking, and all 4 question types (`binary`, `multiple_choice`, `numeric`, `discrete`).
 - `src/madoka_forecast/contract.py` — Word-boundary Semantic Contract Extractor & quantitative tool router.
-- `src/madoka_forecast/runner.py` — Autonomous 0%-HITL forecasting pipeline (`contract -> primary-source dossier -> multi-pass frontier reasoning -> calibrated aggregation -> submission & private comment`).
+- `src/madoka_forecast/runner.py` — Autonomous 0%-HITL forecasting pipeline with concurrent multi-pass reasoning (`ThreadPoolExecutor`), log-odds binary pooling, and linear CDF pooling.
 - `src/madoka_forecast/journal.py` — Tamper-evident forward shadow forecast journal (`data/shadow_forecasts.jsonl`) & automated resolution auditor.
 - `src/madoka_forecast/tools/`:
+  - `_http.py` — Shared zero-dependency HTTP client with exponential jittered retries on TLS EOF / transient 5xx / timeout errors.
   - `weather.py` — Zero-key Open-Meteo multi-model ensemble fetcher (50 ECMWF IFS 0.25 + 30 GFS = 80 members; surface & 850 hPa pressure levels).
   - `deribit.py` — Zero-key Deribit live options chain extractor (Breeden-Litzenberger finite differences + Pool Adjacent Violators isotonic smoothing).
+  - `markets.py` — Zero-key Yahoo Finance v8 spot/volatility/fat-tailed log-normal horizon model (equities, indices, Treasury yields, commodities, FX) + official FRED CSV macro series fetcher.
   - `polymarket.py` — Zero-key Polymarket Gamma API cross-market prior fetcher.
   - `web.py` — Safe, bounded primary-source HTML-to-text scraper.
 
@@ -37,7 +39,13 @@ PYTHONPATH=src python3 -m madoka_forecast.cli inspect 47325
 PYTHONPATH=src python3 -m madoka_forecast.cli weather --lat 41.65 --lon 12.45 --var temperature_850hPa --time 2026-12-28T12:00 --lt 0
 
 # Extract live Deribit BTC options-implied distribution
-PYTHONPATH=src python3 -m madoka_forecast.cli deribit --currency BTC --expiry 1JAN27
+PYTHONPATH=src python3 -m madoka_forecast.cli deribit --currency BTC --expiry 29JAN27
+
+# Query Yahoo Finance spot, realized volatility & calibrated horizon quantiles
+PYTHONPATH=src python3 -m madoka_forecast.cli market --ticker NVDA --days 30 --above 160
+
+# Query official FRED macro series CSV (zero API key)
+PYTHONPATH=src python3 -m madoka_forecast.cli fred --series DFF
 
 # Dry-run poll of active bot tournaments (pass --live to submit)
 PYTHONPATH=src python3 -m madoka_forecast.cli poll --tournaments minibench,spring-futureeval-2027
