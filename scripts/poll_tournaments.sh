@@ -23,6 +23,7 @@ MODE_FLAG="${1:---live}"
 TOURNAMENTS="${MADOKA_FORECAST_TOURNAMENTS:-minibench,spring-futureeval-2027}"
 PASSES="${MADOKA_FORECAST_PASSES:-2}"
 MAX_QUESTIONS="${MADOKA_FORECAST_MAX:-6}"
+export MADOKA_FORECAST_MODEL="${MADOKA_FORECAST_MODEL:-gemini-4-neon-medium}"
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] poll start (${MODE_FLAG}, tournaments=${TOURNAMENTS})" >> "${LOG_FILE}"
 PYTHONPATH=src "${PYTHON_BIN}" -m madoka_forecast.cli poll \

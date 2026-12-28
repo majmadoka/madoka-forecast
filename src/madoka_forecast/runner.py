@@ -168,6 +168,7 @@ def build_agent_prompt(q: MetaculusQuestion, dossier: str, pass_idx: int) -> str
         "Calibration discipline:\n"
         "- NEVER output 0% or 100%; guard tails carefully under proper log scoring.\n"
         "- Double-check exact units, timezones, and resolution criteria before finalizing numbers.\n"
+        "- Be focused and time-efficient: limit lookups to 2-3 targeted tool/search calls, then output the final JSON block promptly.\n"
         "- Do NOT read or modify any personal files outside this repository.\n\n"
         f"{dossier}\n\n"
         f"{_schema_instruction(q)}\n"
