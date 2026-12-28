@@ -24,6 +24,65 @@ YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?ra
 FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
 
 _YAHOO_QUOTE_URL_RE = re.compile(r"finance\.yahoo\.com/quote/([A-Za-z0-9%^.=_-]+)", re.I)
+_FRED_URL_RE = re.compile(
+    r"fred\.stlouisfed\.org/(?:series/|graph/fredgraph\.csv\?[^\s\"']*?\bid=)([A-Za-z0-9_]+)",
+    re.I,
+)
+_US_MACRO_CONTEXT_RE = re.compile(
+    r"\b(?:u\.?s\.?a?\.?|united\s+states|american|bls|bureau\s+of\s+labor|"
+    r"department\s+of\s+labor|federal\s+reserve|fomc|bea|census\s+bureau)\b",
+    re.I,
+)
+
+# Series unambiguously specific to the US (safe without explicit US qualifier)
+_US_INTRINSIC_FRED_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\binitial\s+(?:unemployment|jobless)\s+claims\b|\bicsa\b", "ICSA"),
+    (r"\bcontinuing\s+(?:unemployment|jobless)\s+claims\b|\bccsa\b", "CCSA"),
+    (r"\bnonfarm\s+payrolls?\b|\bpayems\b", "PAYEMS"),
+    (r"\bfederal\s+funds\s+(?:effective\s+)?rate\b|\bfed\s+funds\b|\bfomc\b|\bdff\b", "DFF"),
+    (r"\b30[\s-]*year\s+(?:fixed\s+)?mortgage\b|\bmortgage30us\b", "MORTGAGE30US"),
+    (r"\bmichigan\s+consumer\s+sentiment\b|\bumcsent\b", "UMCSENT"),
+    (r"\b10[\s-]*year\s+(?:u\.?s\.?\s+)?treasury\s+(?:constant\s+maturity|yield)\b|\bdgs10\b", "DGS10"),
+)
+
+# Generic macro names that require US context so foreign questions (e.g. Estonia/Japan) are never polluted
+_US_SCOPED_FRED_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\bunemployment\s+rate\b|\bunrate\b", "UNRATE"),
+    (r"\bconsumer\s+price\s+index\b|\bcpi\b|\bcpiaucsl\b", "CPIAUCSL"),
+    (r"\bpce\s+(?:price\s+index|inflation)\b|\bpcepi\b", "PCEPI"),
+    (r"\bretail\s+(?:and\s+food\s+services\s+)?sales\b|\brsafs\b", "RSAFS"),
+    (r"\bgross\s+domestic\s+product\b|\breal\s+gdp\b|\bgdp\b", "GDP"),
+)
+
+
+def extract_fred_series(text: str, *, max_series: int = 2) -> list[str]:
+    """Deterministically extract official FRED series IDs with foreign-country guard."""
+    found: list[str] = []
+
+    def _add(sid: str) -> None:
+        clean = sid.strip().upper()
+        if clean and clean not in found:
+            found.append(clean)
+
+    for m in _FRED_URL_RE.finditer(text):
+        _add(m.group(1))
+        if len(found) >= max_series:
+            return found
+
+    lowered = text.lower()
+    for pat, sid in _US_INTRINSIC_FRED_PATTERNS:
+        if re.search(pat, lowered):
+            _add(sid)
+            if len(found) >= max_series:
+                return found
+
+    if _US_MACRO_CONTEXT_RE.search(text):
+        for pat, sid in _US_SCOPED_FRED_PATTERNS:
+            if re.search(pat, lowered):
+                _add(sid)
+                if len(found) >= max_series:
+                    break
+    return found
 
 _MARKET_ALIAS_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"\bs&p\s*500\b|\bsp500\b|\b\^gspc\b", "^GSPC"),
@@ -263,6 +322,10 @@ class FredSummary:
     pct_change: float | None
     recent: tuple[tuple[str, float], ...]
     observations: int
+    mean_4: float | None = None
+    recent_deltas: tuple[tuple[str, float], ...] = ()
+    delta_mean_6: float | None = None
+    delta_sd_6: float | None = None
 
 
 def parse_fred_csv(series_id: str, csv_text: str) -> FredSummary:
@@ -286,6 +349,21 @@ def parse_fred_csv(series_id: str, csv_text: str) -> FredSummary:
     prev_date, prev_val = rows[-2] if len(rows) >= 2 else (None, None)
     delta = round(latest_val - prev_val, 6) if prev_val is not None else None
     pct = round((latest_val - prev_val) / abs(prev_val), 6) if (prev_val is not None and prev_val != 0) else None
+
+    tail4 = [v for _, v in rows[-4:]]
+    mean_4 = round(sum(tail4) / len(tail4), 4) if tail4 else None
+
+    deltas_all = [
+        (rows[i][0], round(rows[i][1] - rows[i - 1][1], 4))
+        for i in range(max(1, len(rows) - 6), len(rows))
+    ]
+    d_vals = [d for _, d in deltas_all]
+    delta_mean_6 = round(sum(d_vals) / len(d_vals), 4) if d_vals else None
+    delta_sd_6: float | None = None
+    if len(d_vals) >= 2 and delta_mean_6 is not None:
+        var = sum((x - delta_mean_6) ** 2 for x in d_vals) / (len(d_vals) - 1)
+        delta_sd_6 = round(math.sqrt(var), 4)
+
     return FredSummary(
         series_id=series_id.upper(),
         latest_date=latest_date,
@@ -296,6 +374,10 @@ def parse_fred_csv(series_id: str, csv_text: str) -> FredSummary:
         pct_change=pct,
         recent=tuple(rows[-6:]),
         observations=len(rows),
+        mean_4=mean_4,
+        recent_deltas=tuple(deltas_all),
+        delta_mean_6=delta_mean_6,
+        delta_sd_6=delta_sd_6,
     )
 
 

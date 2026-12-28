@@ -10,7 +10,7 @@ from pathlib import Path
 from madoka_forecast.contract import build_contract
 from madoka_forecast.journal import audit_journal
 from madoka_forecast.metaculus import MetaculusClient
-from madoka_forecast.runner import forecast_question, poll_tournaments, submit_result
+from madoka_forecast.runner import LIVE_LOG_PATH, forecast_question, poll_tournaments, submit_result
 from madoka_forecast.tools.deribit import fetch_implied_distribution
 from madoka_forecast.tools.markets import fetch_fred_series, fetch_market_summary
 from madoka_forecast.tools.polymarket import search_polymarket_priors
@@ -69,6 +69,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p_a = sub.add_parser("audit", help="Audit shadow forecast journal against live Metaculus resolutions")
     p_a.add_argument("--journal", type=Path, default=DEFAULT_JOURNAL)
+
+    p_st = sub.add_parser("status", help="Summarize live tournament submissions from live_submissions.jsonl")
+    p_st.add_argument("--log", type=Path, default=LIVE_LOG_PATH)
+    p_st.add_argument("--tail", type=int, default=10)
 
     args = parser.parse_args(argv)
 
@@ -179,7 +183,11 @@ def main(argv: list[str] | None = None) -> int:
                     "prev_value": f.prev_value,
                     "delta": f.delta,
                     "pct_change": f.pct_change,
+                    "mean_4": f.mean_4,
+                    "delta_mean_6": f.delta_mean_6,
+                    "delta_sd_6": f.delta_sd_6,
                     "recent": list(f.recent),
+                    "recent_deltas": list(f.recent_deltas),
                     "observations": f.observations,
                 },
                 indent=2,
@@ -227,6 +235,44 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "audit":
         report = audit_journal(args.journal)
         print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "status":
+        rows = []
+        if args.log.exists():
+            for line in args.log.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    rows.append(json.loads(line))
+        by_project: dict[str, int] = {}
+        by_type: dict[str, int] = {}
+        for row in rows:
+            slug = str(row.get("project_slug") or "unknown")
+            qtype = str((row.get("result") or {}).get("question_type") or "unknown")
+            by_project[slug] = by_project.get(slug, 0) + 1
+            by_type[qtype] = by_type.get(qtype, 0) + 1
+        recent = [
+            {
+                "submitted_at": r.get("submitted_at"),
+                "post_id": r.get("post_id"),
+                "project": r.get("project_slug"),
+                "type": (r.get("result") or {}).get("question_type"),
+                "passes": (r.get("result") or {}).get("passes"),
+                "title": r.get("title"),
+            }
+            for r in rows[-max(1, args.tail) :]
+        ]
+        print(
+            json.dumps(
+                {
+                    "total_live_submissions": len(rows),
+                    "by_project": by_project,
+                    "by_type": by_type,
+                    "recent": recent,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
         return 0
 
     return 1

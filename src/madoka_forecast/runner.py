@@ -27,7 +27,12 @@ from typing import Any
 from madoka_forecast.cdf import cdf_from_quantiles, sanitize_cdf, validate_cdf
 from madoka_forecast.contract import ForecastContract, build_contract
 from madoka_forecast.metaculus import MetaculusClient, MetaculusQuestion, normalize_mc_probs
-from madoka_forecast.tools.markets import extract_market_tickers, fetch_market_summary
+from madoka_forecast.tools.markets import (
+    extract_fred_series,
+    extract_market_tickers,
+    fetch_fred_series,
+    fetch_market_summary,
+)
 from madoka_forecast.tools.polymarket import search_polymarket_priors
 from madoka_forecast.tools.web import fetch_page_text
 
@@ -122,6 +127,32 @@ def build_research_dossier(q: MetaculusQuestion, contract: ForecastContract) -> 
                 continue
         if market_lines:
             parts.extend(["", "=== LIVE MARKET QUANTITATIVE PRIORS (Yahoo Finance v8) ===", *market_lines])
+
+    # Live FRED official macro series priors (US-scoped + explicit FRED URLs)
+    full_text = " ".join([q.title, q.resolution_criteria, q.description])
+    if "market_data_prior" in contract.suggested_tools or "fred.stlouisfed.org" in full_text.lower():
+        fred_ids = extract_fred_series(full_text, max_series=2)
+        fred_lines: list[str] = []
+        for sid in fred_ids:
+            try:
+                fs = fetch_fred_series(sid, timeout=12)
+                recent_str = ", ".join(f"{d}:{v:g}" for d, v in fs.recent)
+                delta_str = ", ".join(f"{d}:{dv:+g}" for d, dv in fs.recent_deltas[-5:])
+                stats_bits = []
+                if fs.mean_4 is not None:
+                    stats_bits.append(f"4-obs mean={fs.mean_4:g}")
+                if fs.delta_mean_6 is not None:
+                    sd_part = f" (sd={fs.delta_sd_6:g})" if fs.delta_sd_6 is not None else ""
+                    stats_bits.append(f"6-obs delta mean={fs.delta_mean_6:+g}{sd_part}")
+                stats_str = "; ".join(stats_bits)
+                fred_lines.append(
+                    f"- FRED {fs.series_id}: latest={fs.latest_value:g} ({fs.latest_date}), "
+                    f"{stats_str} | recent=[{recent_str}] | deltas=[{delta_str}]"
+                )
+            except Exception:
+                continue
+        if fred_lines:
+            parts.extend(["", "=== LIVE MACRO SERIES PRIORS (FRED Official CSV) ===", *fred_lines])
 
     return "\n".join(parts)
 

@@ -13,7 +13,9 @@ from madoka_forecast.metaculus import MetaculusQuestion
 from madoka_forecast.runner import build_research_dossier, forecast_question
 from madoka_forecast.tools._http import fetch_json
 from madoka_forecast.tools.markets import (
+    FredSummary,
     MarketSummary,
+    extract_fred_series,
     extract_market_tickers,
     parse_fred_csv,
     parse_yahoo_chart_payload,
@@ -190,3 +192,114 @@ def test_dossier_auto_injects_yahoo_market_priors():
     assert "LIVE MARKET QUANTITATIVE PRIORS (Yahoo Finance v8)" in dossier
     assert "NVDA (NVIDIA Corporation): spot=190.5 USD" in dossier
     assert "q0.50=" in dossier
+
+
+def test_extract_fred_series_us_and_foreign_guard():
+    assert extract_fred_series(
+        "What will the December 2026 change in total US nonfarm payrolls be? See https://fred.stlouisfed.org/series/PAYEMS"
+    ) == ["PAYEMS"]
+    assert extract_fred_series(
+        "Advance seasonally adjusted initial unemployment claims for the week ended Dec 26"
+    ) == ["ICSA"]
+    assert extract_fred_series(
+        "Will the U.S. unemployment rate exceed 4.5% according to BLS?"
+    ) == ["UNRATE"]
+    # Foreign macro questions MUST NOT be polluted with US FRED series
+    assert extract_fred_series(
+        "In November 2026, will Estonia's unemployment rate be higher than in October?"
+    ) == []
+    assert extract_fred_series(
+        "Will Germany's November 2026 real retail turnover be higher than October?"
+    ) == []
+
+
+def test_parse_fred_csv_computes_rolling_stats():
+    csv_text = (
+        "observation_date,PAYEMS\n"
+        "2026-06-01,159000\n"
+        "2026-07-01,158990\n"
+        "2026-08-01,159176\n"
+        "2026-09-01,159179\n"
+        "2026-10-01,159323\n"
+        "2026-11-01,159317\n"
+    )
+    fs = parse_fred_csv("PAYEMS", csv_text)
+    assert fs.latest_value == 159317.0
+    assert fs.delta == -6.0
+    assert len(fs.recent_deltas) == 5
+    assert fs.recent_deltas[-1] == ("2026-11-01", -6.0)
+    assert math.isclose(fs.delta_mean_6 or 0.0, 63.4, abs_tol=1e-3)
+    assert (fs.delta_sd_6 or 0.0) > 85.0
+    assert math.isclose(fs.mean_4 or 0.0, (159176 + 159179 + 159323 + 159317) / 4, abs_tol=1e-3)
+
+
+def test_dossier_auto_injects_fred_macro_priors_and_skips_foreign():
+    q_us = MetaculusQuestion(
+        post_id=888,
+        question_id=8880,
+        title="What will the December 2026 change in total US nonfarm payrolls be?",
+        question_type="numeric",
+        status="open",
+        open_time=None,
+        scheduled_close_time=None,
+        scheduled_resolve_time="2027-01-08T13:30:00Z",
+        resolution=None,
+        description="Resolves according to BLS Employment Situation.",
+        resolution_criteria="Seasonally adjusted total nonfarm payrolls change.",
+        fine_print="",
+        unit="thousands",
+        options=(),
+        scaling=None,
+        project_slug="minibench",
+        nr_forecasters=15,
+        community_prediction=None,
+    )
+    fake_fred = FredSummary(
+        series_id="PAYEMS",
+        latest_date="2026-11-01",
+        latest_value=159317.0,
+        prev_date="2026-10-01",
+        prev_value=159323.0,
+        delta=-6.0,
+        pct_change=-0.000038,
+        recent=(("2026-10-01", 159323.0), ("2026-11-01", 159317.0)),
+        observations=1000,
+        mean_4=159248.75,
+        recent_deltas=(("2026-10-01", 144.0), ("2026-11-01", -6.0)),
+        delta_mean_6=63.4,
+        delta_sd_6=94.2,
+    )
+    c_us = build_contract(q_us)
+    with patch("madoka_forecast.runner.fetch_fred_series", return_value=fake_fred) as mock_fred:
+        dossier = build_research_dossier(q_us, c_us)
+    mock_fred.assert_called_once_with("PAYEMS", timeout=12)
+    assert "LIVE MACRO SERIES PRIORS (FRED Official CSV)" in dossier
+    assert "FRED PAYEMS: latest=159317 (2026-11-01)" in dossier
+    assert "6-obs delta mean=+63.4 (sd=94.2)" in dossier
+
+    q_ee = MetaculusQuestion(
+        post_id=889,
+        question_id=8890,
+        title="In November 2026, will Estonia's unemployment rate be higher than in October?",
+        question_type="binary",
+        status="open",
+        open_time=None,
+        scheduled_close_time=None,
+        scheduled_resolve_time="2027-01-08T10:00:00Z",
+        resolution=None,
+        description="Statistics Estonia unemployment series.",
+        resolution_criteria="Resolves YES if November > October.",
+        fine_print="",
+        unit="%",
+        options=(),
+        scaling=None,
+        project_slug="minibench",
+        nr_forecasters=10,
+        community_prediction=None,
+    )
+    c_ee = build_contract(q_ee)
+    with patch("madoka_forecast.runner.fetch_fred_series") as mock_fred_ee:
+        with patch("madoka_forecast.runner.search_polymarket_priors", return_value=[]):
+            dossier_ee = build_research_dossier(q_ee, c_ee)
+    mock_fred_ee.assert_not_called()
+    assert "LIVE MACRO SERIES PRIORS" not in dossier_ee
