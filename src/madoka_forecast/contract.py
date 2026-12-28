@@ -136,6 +136,13 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\bamzn\b",
             r"\bgoogl\b",
             r"\btsmc\b",
+            r"\bunemployment\b",
+            r"\binitial claims\b",
+            r"\bpayrolls?\b",
+            r"\binflation\b",
+            r"\bpce\b",
+            r"\bfomc\b",
+            r"\bdiscount rate\b",
         ),
     ):
         domains.append("markets_macro")
@@ -157,7 +164,6 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\barxiv\b",
             r"\bspacex\b",
             r"\bstarship\b",
-            r"\bmetaculus\b",
             r"\bfutureeval\b",
         ),
     ):

@@ -204,7 +204,7 @@ def resolve_agy_bin() -> str:
     return "agy"
 
 
-def invoke_agy_reasoner(prompt: str, *, model: str | None = None, timeout: int = 240) -> dict[str, Any]:
+def invoke_agy_reasoner(prompt: str, *, model: str | None = None, timeout: int = 360) -> dict[str, Any]:
     """Run one headless reasoning pass via `agy -p` in the repo directory."""
     cmd = [resolve_agy_bin(), "--output-format", "text"]
     eff_model = model or os.environ.get("MADOKA_FORECAST_MODEL", "").strip() or None
@@ -259,20 +259,34 @@ def forecast_question(
 
     prompts = [build_agent_prompt(q, dossier, pass_idx=i) for i in range(passes)]
     workers = max(1, min(passes, concurrency))
+    raw_outputs: list[dict[str, Any]] = []
+    pass_errors: list[str] = []
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(reasoner_fn, p, model=model) for p in prompts]
-            raw_outputs = [f.result() for f in futures]
+            for idx, fut in enumerate(futures, 1):
+                try:
+                    raw_outputs.append(fut.result())
+                except Exception as exc:
+                    pass_errors.append(f"pass {idx}: {type(exc).__name__}: {str(exc)[:200]}")
     else:
-        raw_outputs = [reasoner_fn(p, model=model) for p in prompts]
+        for idx, p in enumerate(prompts, 1):
+            try:
+                raw_outputs.append(reasoner_fn(p, model=model))
+            except Exception as exc:
+                pass_errors.append(f"pass {idx}: {type(exc).__name__}: {str(exc)[:200]}")
 
+    if not raw_outputs:
+        raise RuntimeError(f"All {passes} reasoning passes failed: {'; '.join(pass_errors)}")
+
+    eff_passes = len(raw_outputs)
     notes = []
     for i, out in enumerate(raw_outputs, 1):
         md = str(out.get("reasoning_markdown") or "").strip()
         if md:
-            notes.append(f"#### Pass {i}\n{md}" if passes > 1 else md)
+            notes.append(f"#### Pass {i}\n{md}" if eff_passes > 1 else md)
     combined_md = (
-        f"### madoka-forecast v0.3 ({passes}-pass ensemble)\n"
+        f"### madoka-forecast v0.3 ({eff_passes}-pass ensemble)\n"
         f"- Domains: `{', '.join(contract.domains)}` | Tools: `{', '.join(contract.suggested_tools)}`\n\n"
         + "\n\n".join(notes)
     )
@@ -285,7 +299,7 @@ def forecast_question(
             question_type="binary",
             prob_yes=p,
             reasoning_markdown=combined_md,
-            passes=passes,
+            passes=eff_passes,
         )
 
     if q.question_type == "multiple_choice":
@@ -301,7 +315,7 @@ def forecast_question(
             question_type="multiple_choice",
             option_probs=norm,
             reasoning_markdown=combined_md,
-            passes=passes,
+            passes=eff_passes,
         )
 
     assert q.scaling is not None
@@ -322,7 +336,7 @@ def forecast_question(
         cdf=final_cdf,
         quantiles=last_q,
         reasoning_markdown=combined_md,
-        passes=passes,
+        passes=eff_passes,
     )
 
 
@@ -391,19 +405,32 @@ def poll_tournaments(
             if full_q.question_type not in ("binary", "multiple_choice", "numeric", "discrete"):
                 summary.append({"post_id": full_q.post_id, "tournament": slug, "action": f"skipped_type_{full_q.question_type}"})
                 continue
-            res = forecast_question(full_q, passes=passes, model=model)
-            sub = submit_result(cli, full_q, res, dry_run=dry_run)
-            summary.append(
-                {
-                    "post_id": full_q.post_id,
-                    "tournament": slug,
-                    "type": full_q.question_type,
-                    "action": "dry_run" if dry_run else "submitted",
-                    "prob_yes": res.prob_yes,
-                    "option_probs": res.option_probs,
-                    "quantiles": res.quantiles,
-                    "api": sub,
-                }
-            )
-            processed += 1
+            try:
+                res = forecast_question(full_q, passes=passes, model=model)
+                sub = submit_result(cli, full_q, res, dry_run=dry_run)
+                summary.append(
+                    {
+                        "post_id": full_q.post_id,
+                        "tournament": slug,
+                        "type": full_q.question_type,
+                        "action": "dry_run" if dry_run else "submitted",
+                        "passes": res.passes,
+                        "prob_yes": res.prob_yes,
+                        "option_probs": res.option_probs,
+                        "quantiles": res.quantiles,
+                        "api": sub,
+                    }
+                )
+                processed += 1
+            except Exception as exc:
+                summary.append(
+                    {
+                        "post_id": full_q.post_id,
+                        "tournament": slug,
+                        "type": full_q.question_type,
+                        "action": "error",
+                        "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                    }
+                )
+                continue
     return summary

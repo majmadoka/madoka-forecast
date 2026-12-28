@@ -83,3 +83,42 @@ def test_runner_end_to_end_all_types_dry_run():
     assert res_n.cdf is not None
     assert validate_cdf(res_n.cdf, sc) == []
     assert submit_result(cli, q_num, res_n, dry_run=True)["prediction"]["dry_run"] is True
+
+
+def test_partial_pass_timeout_graceful_fallback():
+    q_bin = MetaculusQuestion(
+        post_id=4, question_id=14, title="Will Y happen?", question_type="binary",
+        status="open", open_time=None, scheduled_close_time=None, scheduled_resolve_time=None,
+        resolution=None, description="desc", resolution_criteria="crit", fine_print="",
+        unit="", options=(), scaling=None, project_slug="minibench", nr_forecasters=1,
+        community_prediction=None,
+    )
+    state = {"n": 0}
+
+    def flaky(prompt, model=None):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise TimeoutError("simulated timeout")
+        return {"prob_yes": 0.62, "reasoning_markdown": "pass 2 survived"}
+
+    res = forecast_question(q_bin, passes=2, concurrency=2, reasoner_fn=flaky)
+    assert res.passes == 1
+    assert math.isclose(res.prob_yes or 0.0, 0.62, abs_tol=1e-4)
+
+
+def test_contract_macro_claims_not_tech_ai():
+    from madoka_forecast.contract import build_contract
+
+    q = MetaculusQuestion(
+        post_id=47345, question_id=47590,
+        title="What will be the advance seasonally adjusted initial unemployment claims figure?",
+        question_type="discrete", status="open", open_time=None,
+        scheduled_close_time=None, scheduled_resolve_time=None, resolution=None,
+        description="Weekly unemployment claims.",
+        resolution_criteria="Reported by credible sources (https://www.metaculus.com/faq/#definitions).",
+        fine_print="", unit="k claims", options=(), scaling=None,
+        project_slug="minibench", nr_forecasters=1, community_prediction=None,
+    )
+    c = build_contract(q)
+    assert "markets_macro" in c.domains
+    assert "tech_ai" not in c.domains
