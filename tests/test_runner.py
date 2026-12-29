@@ -122,3 +122,23 @@ def test_contract_macro_claims_not_tech_ai():
     c = build_contract(q)
     assert "markets_macro" in c.domains
     assert "tech_ai" not in c.domains
+
+
+def test_malformed_second_pass_is_dropped_and_quantiles_pooled():
+    sc = QuestionScaling(0.0, 100.0, True, True, 200)
+    q_num = MetaculusQuestion(
+        post_id=5, question_id=15, title="Widget count?", question_type="numeric",
+        status="open", open_time=None, scheduled_close_time=None, scheduled_resolve_time=None,
+        resolution=None, description="desc", resolution_criteria="crit", fine_print="",
+        unit="widgets", options=(), scaling=sc, project_slug="minibench",
+        nr_forecasters=1, community_prediction=None,
+    )
+    calls = iter([
+        {"quantiles": {"0.05": 10, "0.50": 40, "0.95": 80}, "reasoning_markdown": "good pass"},
+        {"quantiles": {"0.05": 50, "0.50": 20, "0.95": 10}, "reasoning_markdown": "inverted bad pass"},
+    ])
+    res = forecast_question(q_num, passes=2, concurrency=1, reasoner_fn=lambda prompt, model=None: next(calls))
+    assert res.passes == 1
+    assert res.quantiles == {"0.05": 10.0, "0.5": 40.0, "0.95": 80.0}
+    assert res.cdf is not None
+    assert validate_cdf(res.cdf, sc) == []

@@ -27,6 +27,11 @@ from typing import Any
 from madoka_forecast.cdf import cdf_from_quantiles, sanitize_cdf, validate_cdf
 from madoka_forecast.contract import ForecastContract, build_contract
 from madoka_forecast.metaculus import MetaculusClient, MetaculusQuestion, normalize_mc_probs
+from madoka_forecast.tools.defillama import (
+    extract_defillama_targets,
+    fetch_defillama_chain_tvl,
+    fetch_defillama_protocol_tvl,
+)
 from madoka_forecast.tools.markets import (
     extract_fred_series,
     extract_market_tickers,
@@ -154,6 +159,37 @@ def build_research_dossier(q: MetaculusQuestion, contract: ForecastContract) -> 
         if fred_lines:
             parts.extend(["", "=== LIVE MACRO SERIES PRIORS (FRED Official CSV) ===", *fred_lines])
 
+    # Live DeFiLlama TVL priors for chain / protocol TVL questions
+    if "defillama_tvl" in contract.suggested_tools or "defillama.com" in full_text.lower():
+        dl_targets = extract_defillama_targets(full_text, max_targets=2)
+        horizon_d = (
+            max(1.0, contract.horizon_days)
+            if (contract.horizon_days is not None and contract.horizon_days > 0)
+            else 14.0
+        )
+        dl_lines: list[str] = []
+        for kind, name in dl_targets:
+            try:
+                ds = (
+                    fetch_defillama_chain_tvl(name, timeout=12)
+                    if kind == "chain"
+                    else fetch_defillama_protocol_tvl(name, timeout=12)
+                )
+                qs = ds.horizon_quantiles(horizon_d)
+                q_str = ", ".join(f"q{k}=${v:,.0f}" for k, v in qs.items())
+                c7 = f"{ds.change_7d_pct:+.1f}%" if ds.change_7d_pct is not None else "n/a"
+                c30 = f"{ds.change_30d_pct:+.1f}%" if ds.change_30d_pct is not None else "n/a"
+                v30 = f"{ds.vol_30d_ann:.1%}" if ds.vol_30d_ann is not None else "n/a"
+                dl_lines.append(
+                    f"- DeFiLlama {ds.kind} {ds.name}: latest=${ds.latest_tvl_usd:,.0f} "
+                    f"(as of {ds.latest_date}), 7d={c7}, 30d={c30}, vol30d={v30}; "
+                    f"{horizon_d:.1f}d fat-tail log-normal prior: {q_str}"
+                )
+            except Exception:
+                continue
+        if dl_lines:
+            parts.extend(["", "=== LIVE DEFI TVL PRIORS (DeFiLlama API) ===", *dl_lines])
+
     return "\n".join(parts)
 
 
@@ -195,6 +231,7 @@ def build_agent_prompt(q: MetaculusQuestion, dossier: str, pass_idx: int) -> str
         "- Deribit crypto options-implied CDF: `PYTHONPATH=src python3 -m madoka_forecast.cli deribit --currency BTC --expiry <e.g. 15JAN27>`\n"
         "- Equities / Indices / Yields / FX / Commodities (Yahoo Finance v8 spot, realized vol & horizon quantiles): `PYTHONPATH=src python3 -m madoka_forecast.cli market --ticker <e.g. NVDA, ^GSPC, ^TNX, GC=F, CL=F, EURUSD=X> [--days 30] [--above X | --below X]`\n"
         "- FRED macro series CSV: `PYTHONPATH=src python3 -m madoka_forecast.cli fred --series <e.g. DFF, CPIAUCSL, UNRATE, DGS10>`\n"
+        "- DeFiLlama TVL & volatility prior: `PYTHONPATH=src python3 -m madoka_forecast.cli defillama --chain <e.g. Ethereum, Stable> [--days 14]` (or `--protocol <slug>`)\n"
         "- You also have live web search for fresh facts.\n\n"
         "Calibration discipline:\n"
         "- NEVER output 0% or 100%; guard tails carefully under proper log scoring.\n"
@@ -324,21 +361,34 @@ def forecast_question(
     )
 
     if q.question_type == "binary":
-        p = aggregate_binary([float(o["prob_yes"]) for o in raw_outputs])
+        valid_probs: list[float] = []
+        for o in raw_outputs:
+            try:
+                val = float(o["prob_yes"])
+                if math.isfinite(val):
+                    valid_probs.append(val)
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not valid_probs:
+            raise ValueError("No valid prob_yes found across reasoning passes")
+        p = aggregate_binary(valid_probs)
         return ForecastResult(
             post_id=q.post_id,
             question_id=q.question_id,
             question_type="binary",
             prob_yes=p,
             reasoning_markdown=combined_md,
-            passes=eff_passes,
+            passes=len(valid_probs),
         )
 
     if q.question_type == "multiple_choice":
+        valid_mc = [o for o in raw_outputs if isinstance(o.get("option_probs"), dict) and o["option_probs"]]
+        if not valid_mc:
+            raise ValueError("No valid option_probs found across reasoning passes")
         # Geometric average in probability space per option, then normalize
         agg: dict[str, float] = {}
         for opt in q.options:
-            vals = [max(0.002, float((o.get("option_probs") or {}).get(opt, 0.002))) for o in raw_outputs]
+            vals = [max(0.002, float(o["option_probs"].get(opt, 0.002))) for o in valid_mc]
             agg[opt] = math.exp(sum(math.log(v) for v in vals) / len(vals))
         norm = normalize_mc_probs(agg, q.options)
         return ForecastResult(
@@ -347,16 +397,33 @@ def forecast_question(
             question_type="multiple_choice",
             option_probs=norm,
             reasoning_markdown=combined_md,
-            passes=eff_passes,
+            passes=len(valid_mc),
         )
 
     assert q.scaling is not None
     cdfs: list[list[float]] = []
-    last_q: dict[str, float] = {}
+    valid_qmaps: list[dict[float, float]] = []
     for o in raw_outputs:
-        qmap = {float(k): float(v) for k, v in (o.get("quantiles") or {}).items()}
-        last_q = {str(k): v for k, v in sorted(qmap.items())}
-        cdfs.append(cdf_from_quantiles(qmap, q.scaling, uniform_mix=0.02))
+        try:
+            qmap = {float(k): float(v) for k, v in (o.get("quantiles") or {}).items()}
+            if len(qmap) < 2:
+                continue
+            ordered = sorted(qmap.items())
+            if not all(0.0 < p < 1.0 and math.isfinite(v) for p, v in ordered):
+                continue
+            vals = [v for _, v in ordered]
+            if any(vals[i] > vals[i + 1] for i in range(len(vals) - 1)) or vals[-1] <= vals[0]:
+                continue
+            cdfs.append(cdf_from_quantiles(qmap, q.scaling, uniform_mix=0.02))
+            valid_qmaps.append(qmap)
+        except Exception:
+            continue
+    if not cdfs:
+        raise ValueError("No valid quantile CDF produced across reasoning passes")
+    pooled_q: dict[str, float] = {}
+    common_keys = sorted(set.intersection(*(set(m.keys()) for m in valid_qmaps)))
+    for k in common_keys:
+        pooled_q[str(k)] = round(sum(m[k] for m in valid_qmaps) / len(valid_qmaps), 6)
     final_cdf = aggregate_cdfs(cdfs, q) if len(cdfs) > 1 else cdfs[0]
     errs = validate_cdf(final_cdf, q.scaling)
     if errs:
@@ -366,9 +433,9 @@ def forecast_question(
         question_id=q.question_id,
         question_type=q.question_type,
         cdf=final_cdf,
-        quantiles=last_q,
+        quantiles=pooled_q,
         reasoning_markdown=combined_md,
-        passes=eff_passes,
+        passes=len(cdfs),
     )
 
 

@@ -111,3 +111,98 @@ def test_shadow_journal_roundtrip_and_scoring():
         s2 = score_forecast(loaded[1], 49500.0)
         assert s2["status"] == "resolved"
         assert s2["log_score"] > 0.0
+
+
+def _mk_q(post_id: int, title: str, description: str, resolution_criteria: str, qtype: str = "binary") -> MetaculusQuestion:
+    return MetaculusQuestion(
+        post_id=post_id,
+        question_id=post_id + 100,
+        title=title,
+        question_type=qtype,
+        status="open",
+        open_time=None,
+        scheduled_close_time=None,
+        scheduled_resolve_time=None,
+        resolution=None,
+        description=description,
+        resolution_criteria=resolution_criteria,
+        fine_print="",
+        unit="",
+        options=(),
+        scaling=None,
+        project_slug="minibench",
+        nr_forecasters=1,
+        community_prediction=None,
+    )
+
+
+def test_core_blob_guards_against_background_weather_and_crypto_false_positives():
+    # UK retail footfall whose background mentions winter snow/temperature
+    q_retail = _mk_q(
+        47357,
+        "Will total UK retail footfall in December 2026 fall by at least 4.0% year-on-year?",
+        "Analysts note that cold temperature and early snow could dampen high-street footfall.",
+        "Resolves via BRC-Sensormatic IQ Footfall Monitor.",
+    )
+    c_retail = build_contract(q_retail)
+    assert "weather" not in c_retail.domains
+
+    # Mining tribunal whose background mentions precipitation runoff
+    q_mine = _mk_q(
+        47367,
+        "Will Los Bronces be under an SMA total-stoppage order authorised by Chile's Second Environmental Tribunal?",
+        "Heavy precipitation and snowmelt previously raised environmental monitoring concerns.",
+        "Resolves YES if the SMA total-stoppage order remains in force.",
+    )
+    c_mine = build_contract(q_mine)
+    assert "weather" not in c_mine.domains
+
+    # Applied Digital HPC hosting revenue whose background mentions legacy bitcoin mining
+    q_apld = _mk_q(
+        47358,
+        "What HPC Hosting revenue will Applied Digital report for fiscal Q2 2027?",
+        "Applied Digital originally operated bitcoin mining data centers before pivoting to AI HPC hosting.",
+        "Resolves via Applied Digital's Form 10-Q SEC filing.",
+        qtype="numeric",
+    )
+    c_apld = build_contract(q_apld)
+    assert "crypto" not in c_apld.domains
+
+
+def test_winter_sports_and_defillama_tvl_routing():
+    q_ski = _mk_q(
+        47382,
+        "Which nation will win the women's World Cup downhill in Val di Fassa on 9 January 2027?",
+        "FIS Alpine Ski World Cup speed race on snow.",
+        "Resolves per official FIS World Cup downhill race results.",
+        qtype="multiple_choice",
+    )
+    c_ski = build_contract(q_ski)
+    assert "sports" in c_ski.domains
+    assert "weather" not in c_ski.domains
+
+    q_defi = _mk_q(
+        47378,
+        "What will Stable's total DeFi TVL be on January 7, 2027, according to DefiLlama?",
+        "Tracks chain TVL in USD.",
+        "Resolves via https://defillama.com/chain/Stable",
+        qtype="numeric",
+    )
+    c_defi = build_contract(q_defi)
+    assert "crypto" in c_defi.domains
+    assert "defillama_tvl" in c_defi.suggested_tools
+
+
+def test_defillama_target_extractor_and_quantiles():
+    from madoka_forecast.tools.defillama import _summarize_points, extract_defillama_targets
+
+    targets = extract_defillama_targets("Resolves via https://defillama.com/chain/Stable and defillama.com/protocol/aave")
+    assert targets == [("chain", "Stable"), ("protocol", "aave")]
+
+    fallback = extract_defillama_targets("What will Stable's total DeFi TVL be according to DefiLlama?")
+    assert fallback == [("chain", "Stable")]
+
+    pts = [(f"2026-12-{d:02d}", 400_000_000.0 * (1.0 + 0.01 * ((d % 3) - 1))) for d in range(1, 31)]
+    summary = _summarize_points("chain", "Stable", pts)
+    qs = summary.horizon_quantiles(10.0)
+    assert qs["0.05"] < qs["0.20"] < qs["0.50"] < qs["0.80"] < qs["0.95"]

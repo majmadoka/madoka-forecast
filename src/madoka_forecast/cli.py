@@ -11,6 +11,7 @@ from madoka_forecast.contract import build_contract
 from madoka_forecast.journal import audit_journal
 from madoka_forecast.metaculus import MetaculusClient
 from madoka_forecast.runner import LIVE_LOG_PATH, forecast_question, poll_tournaments, submit_result
+from madoka_forecast.tools.defillama import fetch_defillama_chain_tvl, fetch_defillama_protocol_tvl
 from madoka_forecast.tools.deribit import fetch_implied_distribution
 from madoka_forecast.tools.markets import fetch_fred_series, fetch_market_summary
 from madoka_forecast.tools.polymarket import search_polymarket_priors
@@ -53,6 +54,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_fred = sub.add_parser("fred", help="Fetch official FRED macro series via zero-key CSV")
     p_fred.add_argument("--series", required=True, help="e.g. DFF, CPIAUCSL, UNRATE, DGS10")
+
+    p_dl = sub.add_parser("defillama", help="Fetch zero-key DeFiLlama chain or protocol TVL and volatility prior")
+    dl_grp = p_dl.add_mutually_exclusive_group(required=True)
+    dl_grp.add_argument("--chain", default=None, help="Chain name (e.g. Ethereum, Solana, Stable)")
+    dl_grp.add_argument("--protocol", default=None, help="Protocol slug (e.g. aave, lido, morpho-blue)")
+    p_dl.add_argument("--days", type=float, default=14.0, help="Forecast horizon in calendar days")
 
     p_fc = sub.add_parser("forecast", help="Run autonomous forecast pipeline on a single post")
     p_fc.add_argument("post_id", type=int)
@@ -189,6 +196,32 @@ def main(argv: list[str] | None = None) -> int:
                     "recent": list(f.recent),
                     "recent_deltas": list(f.recent_deltas),
                     "observations": f.observations,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "defillama":
+        d = (
+            fetch_defillama_chain_tvl(args.chain)
+            if args.chain
+            else fetch_defillama_protocol_tvl(args.protocol)
+        )
+        print(
+            json.dumps(
+                {
+                    "kind": d.kind,
+                    "name": d.name,
+                    "latest_date": d.latest_date,
+                    "latest_tvl_usd": d.latest_tvl_usd,
+                    "change_7d_pct": d.change_7d_pct,
+                    "change_30d_pct": d.change_30d_pct,
+                    "vol_30d_ann": d.vol_30d_ann,
+                    "observations": d.observations,
+                    "horizon_days": args.days,
+                    "horizon_quantiles": d.horizon_quantiles(args.days),
                 },
                 indent=2,
                 ensure_ascii=False,

@@ -58,17 +58,31 @@ def _has_any(blob: str, patterns: tuple[str, ...]) -> bool:
 
 def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> ForecastContract:
     now_dt = now or datetime.now(timezone.utc)
+    core_raw = " ".join([q.title, q.resolution_criteria])
+    core_blob = core_raw.lower()
     raw_blob = " ".join([q.title, q.description, q.resolution_criteria, q.fine_print])
     blob = raw_blob.lower()
 
     domains: list[str] = []
     tools: list[str] = []
 
+    is_winter_sport = _has_any(
+        core_blob,
+        (
+            r"\bworld cup\b",
+            r"\bdownhill\b",
+            r"\bslalom\b",
+            r"\bfis\b",
+            r"\bski(?:ing)?\b",
+            r"\bsnowboard(?:ing)?\b",
+            r"\bbiathlon\b",
+        ),
+    )
+
     if _has_any(
-        blob,
+        core_blob,
         (
             r"\bsnowfall\b",
-            r"\bsnow\b",
             r"\btemperature\b",
             r"\b850\s*hpa\b",
             r"\bhpa\b",
@@ -82,13 +96,14 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\bnws\b",
             r"\bnoaa\b",
             r"\bmet office\b",
+            r"\bavalanche\b",
         ),
-    ):
+    ) or (not is_winter_sport and _has_any(core_blob, (r"\bsnow\b",))):
         domains.append("weather")
         tools.append("open_meteo_ensemble")
 
     if _has_any(
-        blob,
+        core_blob,
         (
             r"\bderibit\b",
             r"\bbtc\b",
@@ -96,10 +111,18 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\beth\b",
             r"\bethereum\b",
             r"\bcrypto\b",
+            r"\bdefi\b",
+            r"\btvl\b",
+            r"\bdefillama\b",
+            r"\bstablecoin\b",
+            r"\bsolana\b",
         ),
     ):
         domains.append("crypto")
-        tools.append("deribit_options_cdf")
+        if _has_any(core_blob, (r"\bdefi\b", r"\btvl\b", r"\bdefillama\b")):
+            tools.append("defillama_tvl")
+        if _has_any(core_blob, (r"\bderibit\b", r"\bbtc\b", r"\bbitcoin\b", r"\beth\b", r"\bethereum\b")):
+            tools.append("deribit_options_cdf")
 
     if _has_any(
         blob,
@@ -143,6 +166,16 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\bpce\b",
             r"\bfomc\b",
             r"\bdiscount rate\b",
+            r"\bbaker hughes\b",
+            r"\brig count\b",
+            r"\bnymex\b",
+            r"\bcftc\b",
+            r"\bretail turnover\b",
+            r"\btrade surplus\b",
+            r"\breal wage\b",
+            r"\bcash dividend\b",
+            r"\bgross margin\b",
+            r"\bpower demand\b",
         ),
     ):
         domains.append("markets_macro")
@@ -164,6 +197,7 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\barxiv\b",
             r"\bspacex\b",
             r"\bstarship\b",
+            r"\bariane\b",
             r"\bfutureeval\b",
         ),
     ):
@@ -171,27 +205,42 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
         tools.append("primary_source_scrape")
 
     if _has_any(
-        blob,
+        core_blob,
         (
             r"\bnba\b",
             r"\bnfl\b",
             r"\bpremier league\b",
+            r"\bfa cup\b",
             r"\bnhl\b",
             r"\bmlb\b",
             r"\bufc\b",
             r"\bfide\b",
             r"\bchampions league\b",
+            r"\bworld cup\b",
+            r"\bdownhill\b",
+            r"\bslalom\b",
+            r"\bfis\b",
+            r"\bbbl\b",
+            r"\bcricket\b",
+            r"\batp\b",
+            r"\bwta\b",
+            r"\bformula 1\b",
+            r"\buefa\b",
+            r"\bfifa\b",
             r"\bscore in the\b",
+            r"\bsixes will be hit\b",
         ),
     ):
         domains.append("sports")
         tools.append("sports_odds_stats")
 
     if _has_any(
-        blob,
+        core_blob,
         (
             r"\bworld health organization\b",
             r"\bcdc\b",
+            r"\binfluenza\b",
+            r"\bfluview\b",
             r"\bnipah\b",
             r"\boutbreak\b",
             r"\bfda\b",
@@ -199,7 +248,7 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
             r"\bearthquake\b",
             r"\bnasa\b",
         ),
-    ) or re.search(r"\bWHO\b", raw_blob) is not None:
+    ) or re.search(r"\bWHO\b", core_raw) is not None:
         domains.append("science_health")
         tools.append("primary_source_scrape")
 
