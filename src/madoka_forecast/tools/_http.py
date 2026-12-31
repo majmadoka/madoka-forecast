@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-DEFAULT_UA = "Mozilla/5.0 (compatible; madoka-forecast/0.3; +https://github.com/majmadoka/madoka-forecast)"
+DEFAULT_UA = "Mozilla/5.0 (compatible; madoka-forecast/0.4; +https://github.com/majmadoka/madoka-forecast)"
 
 RETRYABLE_ERRORS = (
     urllib.error.URLError,
@@ -54,6 +54,12 @@ def fetch_bytes(
             last_err = exc
             if _is_retryable_http_status(exc.code) and attempt + 1 < retries:
                 delay = backoff_base * (2**attempt) + random.uniform(0.0, 0.35)
+                ra = exc.headers.get("Retry-After") if exc.headers else None
+                if ra:
+                    try:
+                        delay = max(delay, min(float(ra.strip()), 30.0))
+                    except ValueError:
+                        pass
                 time.sleep(delay)
                 continue
             raise

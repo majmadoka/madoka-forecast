@@ -49,6 +49,7 @@ class MetaculusQuestion:
     nr_forecasters: int
     community_prediction: dict[str, Any] | None
     has_my_forecast: bool = False
+    my_score_data: dict[str, Any] | None = None
 
     @classmethod
     def from_post(cls, post: dict[str, Any]) -> "MetaculusQuestion":
@@ -62,6 +63,7 @@ class MetaculusQuestion:
         proj = ((post.get("projects") or {}).get("default_project") or {})
         agg = ((q.get("aggregations") or {}).get("recency_weighted") or {}).get("latest")
         my_fc = (q.get("my_forecasts") or {}).get("latest")
+        score_data = (my_fc or {}).get("score_data") if isinstance(my_fc, dict) else None
 
         return cls(
             post_id=int(post["id"]),
@@ -83,6 +85,7 @@ class MetaculusQuestion:
             nr_forecasters=int(post.get("nr_forecasters") or 0),
             community_prediction=agg if isinstance(agg, dict) else None,
             has_my_forecast=bool(my_fc),
+            my_score_data=score_data if isinstance(score_data, dict) else None,
         )
 
 
@@ -149,8 +152,11 @@ class MetaculusClient:
     def me(self) -> dict[str, Any]:
         return self._request("GET", "/users/me/")
 
+    def get_post_raw(self, post_id: int) -> dict[str, Any]:
+        return self._request("GET", f"/posts/{post_id}/")
+
     def get_post(self, post_id: int) -> MetaculusQuestion:
-        raw = self._request("GET", f"/posts/{post_id}/")
+        raw = self.get_post_raw(post_id)
         return MetaculusQuestion.from_post(raw)
 
     def list_posts(

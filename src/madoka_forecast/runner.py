@@ -355,7 +355,7 @@ def forecast_question(
         if md:
             notes.append(f"#### Pass {i}\n{md}" if eff_passes > 1 else md)
     combined_md = (
-        f"### madoka-forecast v0.3 ({eff_passes}-pass ensemble)\n"
+        f"### madoka-forecast v0.4 ({eff_passes}-pass ensemble, t5-PCHIP CDF)\n"
         f"- Domains: `{', '.join(contract.domains)}` | Tools: `{', '.join(contract.suggested_tools)}`\n\n"
         + "\n\n".join(notes)
     )

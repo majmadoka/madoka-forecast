@@ -11,6 +11,7 @@ from madoka_forecast.contract import build_contract
 from madoka_forecast.journal import audit_journal
 from madoka_forecast.metaculus import MetaculusClient
 from madoka_forecast.runner import LIVE_LOG_PATH, forecast_question, poll_tournaments, submit_result
+from madoka_forecast.scorecard import audit_live_submissions
 from madoka_forecast.tools.defillama import fetch_defillama_chain_tvl, fetch_defillama_protocol_tvl
 from madoka_forecast.tools.deribit import fetch_implied_distribution
 from madoka_forecast.tools.markets import fetch_fred_series, fetch_market_summary
@@ -80,6 +81,12 @@ def main(argv: list[str] | None = None) -> int:
     p_st = sub.add_parser("status", help="Summarize live tournament submissions from live_submissions.jsonl")
     p_st.add_argument("--log", type=Path, default=LIVE_LOG_PATH)
     p_st.add_argument("--tail", type=int, default=10)
+
+    p_sc = sub.add_parser("scorecard", help="Audit live tournament submissions with gentle pacing and proper scoring")
+    p_sc.add_argument("--log", type=Path, default=LIVE_LOG_PATH)
+    p_sc.add_argument("--limit", type=int, default=None, help="Optional cap on number of posts to fetch")
+    p_sc.add_argument("--delay", type=float, default=0.35, help="Seconds between Metaculus GET calls (default: 0.35)")
+    p_sc.add_argument("--posts", default=None, help="Comma-separated post IDs to check")
 
     args = parser.parse_args(argv)
 
@@ -306,6 +313,17 @@ def main(argv: list[str] | None = None) -> int:
                 ensure_ascii=False,
             )
         )
+        return 0
+
+    if args.cmd == "scorecard":
+        pids = [int(x.strip()) for x in args.posts.split(",") if x.strip()] if args.posts else None
+        report = audit_live_submissions(
+            args.log,
+            post_ids=pids,
+            limit=args.limit,
+            delay_s=args.delay,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
     return 1
