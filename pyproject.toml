@@ -8,6 +8,9 @@ license = { text = "MIT" }
 authors = [{ name = "Kaname Madoka", email = "maj-madoka@outlook.com" }]
 dependencies = []
 
+[project.scripts]
+madoka-forecast = "madoka_forecast.cli:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
