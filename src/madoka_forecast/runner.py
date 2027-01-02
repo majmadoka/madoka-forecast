@@ -32,13 +32,16 @@ from madoka_forecast.tools.defillama import (
     fetch_defillama_chain_tvl,
     fetch_defillama_protocol_tvl,
 )
+from madoka_forecast.tools.deribit import fetch_nearest_implied_distribution
+from madoka_forecast.tools.kalshi import search_kalshi_priors
+from madoka_forecast.tools.manifold import search_manifold_priors
 from madoka_forecast.tools.markets import (
     extract_fred_series,
     extract_market_tickers,
     fetch_fred_series,
     fetch_market_summary,
 )
-from madoka_forecast.tools.polymarket import search_polymarket_priors
+from madoka_forecast.tools.polymarket import extract_search_query, search_polymarket_priors
 from madoka_forecast.tools.web import fetch_page_text
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -91,18 +94,98 @@ def build_research_dossier(q: MetaculusQuestion, contract: ForecastContract) -> 
         if fetched >= 2:
             break
 
-    # Cross-market prior lookup for binary / multiple-choice
-    if "polymarket_prior" in contract.suggested_tools:
-        # Use concise key terms from title
-        q_clean = re.sub(r"[^a-zA-Z0-9\s]", " ", q.title)
-        words = [w for w in q_clean.split() if len(w) > 3][:6]
-        if words:
-            priors = search_polymarket_priors(" ".join(words), limit=3)
-            if priors:
-                parts.extend(["", "=== POLYMARKET CROSS-MARKET PRIORS ==="])
-                for p in priors:
-                    pairs = ", ".join(f"{o}={v:.3f}" for o, v in zip(p.outcomes, p.prices))
-                    parts.append(f"- [{p.volume_usd:,.0f} USD vol] {p.question} -> {pairs}")
+    # Cross-market prediction priors (Polymarket + Kalshi + Manifold, fetched concurrently)
+    want_pm = "polymarket_prior" in contract.suggested_tools
+    want_kalshi = "kalshi_prior" in contract.suggested_tools
+    want_manifold = "manifold_prior" in contract.suggested_tools
+    search_q = extract_search_query(q.title, max_terms=6)
+    if search_q and (want_pm or want_kalshi or want_manifold):
+        pm_priors: list[Any] = []
+        kalshi_priors: list[Any] = []
+        manifold_priors: list[Any] = []
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_pm = (
+                pool.submit(search_polymarket_priors, search_q, limit=3, min_relevance=0.25)
+                if want_pm
+                else None
+            )
+            f_kal = (
+                pool.submit(search_kalshi_priors, search_q, limit=3, min_relevance=0.25)
+                if want_kalshi
+                else None
+            )
+            f_man = (
+                pool.submit(search_manifold_priors, search_q, limit=3, min_relevance=0.25)
+                if want_manifold
+                else None
+            )
+            if f_pm is not None:
+                try:
+                    pm_priors = f_pm.result()
+                except Exception:
+                    pm_priors = []
+            if f_kal is not None:
+                try:
+                    kalshi_priors = f_kal.result()
+                except Exception:
+                    kalshi_priors = []
+            if f_man is not None:
+                try:
+                    manifold_priors = f_man.result()
+                except Exception:
+                    manifold_priors = []
+
+        if pm_priors:
+            parts.extend(["", f"=== POLYMARKET CROSS-MARKET PRIORS (query: {search_q!r}) ==="])
+            for p in pm_priors:
+                pairs = ", ".join(f"{o}={v:.3f}" for o, v in zip(p.outcomes, p.prices))
+                parts.append(f"- [vol=${p.volume_usd:,.0f}, rel={p.relevance:.2f}] {p.question} -> {pairs}")
+
+        if kalshi_priors:
+            parts.extend(["", f"=== KALSHI CFTC CROSS-MARKET PRIORS (query: {search_q!r}) ==="])
+            for kp in kalshi_priors:
+                ladder = ", ".join(f"{c.label}={c.prob_yes:.3f}" for c in kp.contracts)
+                parts.append(
+                    f"- [{kp.category or 'Market'}, vol={kp.total_volume:,}, rel={kp.relevance:.2f}] "
+                    f"{kp.event_title} ({kp.event_ticker}) -> {ladder}"
+                )
+
+        if manifold_priors:
+            parts.extend(["", f"=== MANIFOLD CROSS-MARKET PRIORS (query: {search_q!r}) ==="])
+            for mp in manifold_priors:
+                parts.append(
+                    f"- [{mp.unique_bettors} bettors, liq={mp.liquidity:,.0f}, rel={mp.relevance:.2f}] "
+                    f"{mp.question} -> Yes={mp.prob_yes:.3f} (close {mp.close_date or 'n/a'})"
+                )
+
+    # Live Deribit options-implied CDF priors for BTC / ETH
+    if "deribit_options_cdf" in contract.suggested_tools:
+        core_low = f"{q.title} {q.resolution_criteria}".lower()
+        currencies: list[str] = []
+        if re.search(r"\b(?:btc|bitcoin)\b", core_low):
+            currencies.append("BTC")
+        if re.search(r"\b(?:eth|ethereum)\b", core_low):
+            currencies.append("ETH")
+        target_dt = datetime.now(timezone.utc)
+        if q.scheduled_resolve_time:
+            try:
+                target_dt = datetime.fromisoformat(q.scheduled_resolve_time.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+        deribit_lines: list[str] = []
+        for cur in currencies[:2]:
+            try:
+                dist = fetch_nearest_implied_distribution(cur, target_dt, timeout=15)
+                qs = dist.summary_quantiles()
+                q_str = ", ".join(f"q{k}=${v:,.0f}" for k, v in qs.items())
+                deribit_lines.append(
+                    f"- Deribit {dist.currency}-{dist.expiry} (spot/fwd=${dist.underlying_price:,.2f}): "
+                    f"risk-neutral quantiles: {q_str}"
+                )
+            except Exception:
+                continue
+        if deribit_lines:
+            parts.extend(["", "=== LIVE DERIBIT OPTIONS-IMPLIED PRIORS ===", *deribit_lines])
 
     # Live Yahoo Finance quantitative priors for equities / indices / commodities / FX
     if "market_data_prior" in contract.suggested_tools:
@@ -228,7 +311,8 @@ def build_agent_prompt(q: MetaculusQuestion, dossier: str, pass_idx: int) -> str
         f"Pass perspective: {angle}\n\n"
         "Available local quantitative CLI tools you may run via shell if relevant:\n"
         "- Weather ensemble (80 ECMWF+GFS members): `PYTHONPATH=src python3 -m madoka_forecast.cli weather --lat <LAT> --lon <LON> --var <VAR> --time <YYYY-MM-DD or YYYY-MM-DDTHH:00> [--ge X | --lt X]`\n"
-        "- Deribit crypto options-implied CDF: `PYTHONPATH=src python3 -m madoka_forecast.cli deribit --currency BTC --expiry <e.g. 15JAN27>`\n"
+        "- Deribit crypto options-implied CDF: `PYTHONPATH=src python3 -m madoka_forecast.cli deribit --currency BTC --nearest-date YYYY-MM-DD` (or `--expiry 29JAN27`)\n"
+        "- Cross-market priors (Polymarket / Kalshi CFTC / Manifold): `PYTHONPATH=src python3 -m madoka_forecast.cli kalshi \"<query>\"` | `polymarket \"<query>\"` | `manifold \"<query>\"`\n"
         "- Equities / Indices / Yields / FX / Commodities (Yahoo Finance v8 spot, realized vol & horizon quantiles): `PYTHONPATH=src python3 -m madoka_forecast.cli market --ticker <e.g. NVDA, ^GSPC, ^TNX, GC=F, CL=F, EURUSD=X> [--days 30] [--above X | --below X]`\n"
         "- FRED macro series CSV: `PYTHONPATH=src python3 -m madoka_forecast.cli fred --series <e.g. DFF, CPIAUCSL, UNRATE, DGS10>`\n"
         "- DeFiLlama TVL & volatility prior: `PYTHONPATH=src python3 -m madoka_forecast.cli defillama --chain <e.g. Ethereum, Stable> [--days 14]` (or `--protocol <slug>`)\n"
@@ -355,7 +439,7 @@ def forecast_question(
         if md:
             notes.append(f"#### Pass {i}\n{md}" if eff_passes > 1 else md)
     combined_md = (
-        f"### madoka-forecast v0.4 ({eff_passes}-pass ensemble, t5-PCHIP CDF)\n"
+        f"### madoka-forecast v0.5 ({eff_passes}-pass ensemble, multi-market priors + t5-PCHIP CDF)\n"
         f"- Domains: `{', '.join(contract.domains)}` | Tools: `{', '.join(contract.suggested_tools)}`\n\n"
         + "\n\n".join(notes)
     )

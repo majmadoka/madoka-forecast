@@ -254,8 +254,17 @@ def build_contract(q: MetaculusQuestion, *, now: datetime | None = None) -> Fore
 
     if not domains:
         domains.append("general")
-    if "polymarket_prior" not in tools and q.question_type in ("binary", "multiple_choice"):
-        tools.append("polymarket_prior")
+    if q.question_type in ("binary", "multiple_choice"):
+        if "polymarket_prior" not in tools:
+            tools.append("polymarket_prior")
+        if "kalshi_prior" not in tools:
+            tools.append("kalshi_prior")
+        if "manifold_prior" not in tools:
+            tools.append("manifold_prior")
+    elif any(d in domains for d in ("markets_macro", "crypto", "weather", "sports")):
+        # Kalshi threshold ladders provide direct CDF priors for numeric/discrete questions
+        if "kalshi_prior" not in tools:
+            tools.append("kalshi_prior")
     if "web_research" not in tools:
         tools.append("web_research")
 

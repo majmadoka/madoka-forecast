@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from madoka_forecast.contract import build_contract
@@ -13,7 +14,9 @@ from madoka_forecast.metaculus import MetaculusClient
 from madoka_forecast.runner import LIVE_LOG_PATH, forecast_question, poll_tournaments, submit_result
 from madoka_forecast.scorecard import audit_live_submissions
 from madoka_forecast.tools.defillama import fetch_defillama_chain_tvl, fetch_defillama_protocol_tvl
-from madoka_forecast.tools.deribit import fetch_implied_distribution
+from madoka_forecast.tools.deribit import fetch_implied_distribution, fetch_nearest_implied_distribution
+from madoka_forecast.tools.kalshi import search_kalshi_priors
+from madoka_forecast.tools.manifold import search_manifold_priors
 from madoka_forecast.tools.markets import fetch_fred_series, fetch_market_summary
 from madoka_forecast.tools.polymarket import search_polymarket_priors
 from madoka_forecast.tools.weather import fetch_daily_ensemble, fetch_hourly_ensemble
@@ -40,11 +43,21 @@ def main(argv: list[str] | None = None) -> int:
 
     p_d = sub.add_parser("deribit", help="Extract Deribit options-implied risk-neutral CDF")
     p_d.add_argument("--currency", default="BTC")
-    p_d.add_argument("--expiry", required=True, help="e.g. 1JAN27 or 15JAN27")
+    d_grp = p_d.add_mutually_exclusive_group(required=True)
+    d_grp.add_argument("--expiry", default=None, help="e.g. 1JAN27 or 29JAN27")
+    d_grp.add_argument("--nearest-date", default=None, help="Pick nearest liquid expiry to YYYY-MM-DD")
 
     p_pm = sub.add_parser("polymarket", help="Search active Polymarket cross-market priors")
     p_pm.add_argument("query")
     p_pm.add_argument("--limit", type=int, default=5)
+
+    p_kal = sub.add_parser("kalshi", help="Search active Kalshi CFTC prediction market priors")
+    p_kal.add_argument("query")
+    p_kal.add_argument("--limit", type=int, default=3)
+
+    p_man = sub.add_parser("manifold", help="Search active Manifold Markets cross-market priors")
+    p_man.add_argument("query")
+    p_man.add_argument("--limit", type=int, default=5)
 
     p_mkt = sub.add_parser("market", help="Fetch Yahoo Finance spot, realized vol, and horizon quantiles")
     p_mkt.add_argument("--ticker", required=True, help="e.g. NVDA, SPY, ^GSPC, ^TNX, GC=F, EURUSD=X")
@@ -126,13 +139,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "deribit":
-        d = fetch_implied_distribution(args.currency, args.expiry)
+        if args.nearest_date:
+            dt = datetime.fromisoformat(args.nearest_date).replace(tzinfo=timezone.utc)
+            d = fetch_nearest_implied_distribution(args.currency, dt)
+        else:
+            d = fetch_implied_distribution(args.currency, args.expiry)
         print(
             json.dumps(
                 {
                     "currency": d.currency,
                     "expiry": d.expiry,
                     "underlying_price": round(d.underlying_price, 2),
+                    "quantiles": d.summary_quantiles(),
                     "strike_cdf_points": d.cdf_points,
                 },
                 indent=2,
@@ -149,7 +167,61 @@ def main(argv: list[str] | None = None) -> int:
                         "question": p.question,
                         "outcomes": dict(zip(p.outcomes, p.prices)),
                         "volume_usd": p.volume_usd,
+                        "relevance": p.relevance,
                         "end_date": p.end_date,
+                    }
+                    for p in priors
+                ],
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "kalshi":
+        priors = search_kalshi_priors(args.query, limit=args.limit)
+        print(
+            json.dumps(
+                [
+                    {
+                        "event_ticker": p.event_ticker,
+                        "event_title": p.event_title,
+                        "category": p.category,
+                        "total_volume": p.total_volume,
+                        "relevance": p.relevance,
+                        "contracts": [
+                            {
+                                "ticker": c.ticker,
+                                "label": c.label,
+                                "prob_yes": c.prob_yes,
+                                "bid": c.yes_bid,
+                                "ask": c.yes_ask,
+                                "volume": c.volume,
+                            }
+                            for c in p.contracts
+                        ],
+                    }
+                    for p in priors
+                ],
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    if args.cmd == "manifold":
+        priors = search_manifold_priors(args.query, limit=args.limit)
+        print(
+            json.dumps(
+                [
+                    {
+                        "question": p.question,
+                        "prob_yes": p.prob_yes,
+                        "unique_bettors": p.unique_bettors,
+                        "liquidity": p.liquidity,
+                        "relevance": p.relevance,
+                        "close_date": p.close_date,
+                        "url": p.url,
                     }
                     for p in priors
                 ],

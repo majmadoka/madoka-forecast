@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-DEFAULT_UA = "Mozilla/5.0 (compatible; madoka-forecast/0.4; +https://github.com/majmadoka/madoka-forecast)"
+DEFAULT_UA = "Mozilla/5.0 (compatible; madoka-forecast/0.5; +https://github.com/majmadoka/madoka-forecast)"
 
 RETRYABLE_ERRORS = (
     urllib.error.URLError,
